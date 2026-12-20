@@ -20,7 +20,8 @@
         "visible": false,
         "transparent": true,
         "decorations": false,
-        "shadow": true
+        "shadow": true,
+        "acceptFirstMouse": true
       }
     ],
     "security": {

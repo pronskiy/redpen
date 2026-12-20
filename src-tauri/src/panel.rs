@@ -112,6 +112,7 @@ pub fn wait_for_show(seen: u64, budget: std::time::Duration) {
 }
 
 pub fn show(app: &AppHandle) {
+    card_shown(app, true);
     let started = std::time::Instant::now();
     let handle = app.clone();
     let _ = app.run_on_main_thread(move || {
@@ -133,6 +134,7 @@ pub fn show(app: &AppHandle) {
 }
 
 pub fn hide(app: &AppHandle) {
+    card_shown(app, false);
     let handle = app.clone();
     let _ = app.run_on_main_thread(move || {
         if let Some(window) = handle.get_webview_window(LABEL) {
@@ -148,48 +150,112 @@ pub fn hide(app: &AppHandle) {
 
 use std::sync::atomic::AtomicBool;
 use std::sync::Mutex;
-use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Shortcut};
+use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut};
 
 /// Plain Esc, no modifiers.
 pub fn escape() -> Shortcut {
     Shortcut::new(None, Code::Escape)
 }
 
-static ESCAPE_WANTED: AtomicBool = AtomicBool::new(false);
-static ESCAPE_HELD: Mutex<bool> = Mutex::new(false);
+/// Plain ⌘C. `Code::KeyC` is the physical key, so a Russian layout still matches.
+pub fn copy() -> Shortcut {
+    Shortcut::new(Some(Modifiers::SUPER), Code::KeyC)
+}
 
-/// Register Esc as a hotkey while the panel is up, and give it back the moment it hides.
-///
-/// A monitor can only watch Esc go past, so the press that dismissed the panel also reached
-/// the app underneath — in Slack that meant leaving the conversation. A registered hotkey
-/// consumes the press, so the first Esc only closes redpen. It is released on hide, so the
-/// next one is the app's again (decision #36).
+/// A key redpen takes from the system while it needs it, and gives back when it doesn't.
+struct Grab {
+    name: &'static str,
+    shortcut: fn() -> Shortcut,
+    wanted: AtomicBool,
+    held: Mutex<bool>,
+}
+
+impl Grab {
+    const fn new(name: &'static str, shortcut: fn() -> Shortcut) -> Self {
+        Self { name, shortcut, wanted: AtomicBool::new(false), held: Mutex::new(false) }
+    }
+}
+
+static ESCAPE: Grab = Grab::new("Esc", escape);
+static COPY: Grab = Grab::new("⌘C", copy);
+
+/// Register a key as a hotkey, or release it.
 ///
 /// Off-thread on purpose: show and hide are reached from inside the global-shortcut handler
 /// — ⌥⌘E shows, Esc hides — and the plugin keeps its shortcut table locked while a handler
 /// runs, so registering from there takes the same lock and deadlocks. A quick show-hide can
 /// start these threads out of order, so each applies the latest wish rather than its own.
-fn want_escape(app: &AppHandle, wanted: bool) {
-    ESCAPE_WANTED.store(wanted, Ordering::SeqCst);
+fn want(grab: &'static Grab, app: &AppHandle, wanted: bool) {
+    grab.wanted.store(wanted, Ordering::SeqCst);
     let app = app.clone();
     std::thread::spawn(move || {
-        let mut held = ESCAPE_HELD.lock().unwrap_or_else(|e| e.into_inner());
-        let wanted = ESCAPE_WANTED.load(Ordering::SeqCst);
+        let mut held = grab.held.lock().unwrap_or_else(|e| e.into_inner());
+        let wanted = grab.wanted.load(Ordering::SeqCst);
         if *held == wanted {
             return;
         }
         let result = if wanted {
-            app.global_shortcut().register(escape())
+            app.global_shortcut().register((grab.shortcut)())
         } else {
-            app.global_shortcut().unregister(escape())
+            app.global_shortcut().unregister((grab.shortcut)())
         };
         match result {
             Ok(()) => *held = wanted,
-            // The Esc monitor in install_dismissal still closes the panel; the press just
-            // reaches the app underneath too, as it always used to.
-            Err(e) => eprintln!("[redpen] could not {} Esc: {e}", if wanted { "grab" } else { "release" }),
+            Err(e) => eprintln!("[redpen] could not {} {}: {e}", if wanted { "grab" } else { "release" }, grab.name),
         }
     });
+}
+
+/// Esc is grabbed while the panel is up, and given back the moment it hides.
+///
+/// A monitor can only watch Esc go past, so the press that dismissed the panel also reached
+/// the app underneath — in Slack that meant leaving the conversation. A registered hotkey
+/// consumes the press, so the first Esc only closes redpen. It is released on hide, so the
+/// next one is the app's again (decision #36). If the grab fails, the Esc monitor in
+/// install_dismissal still closes the panel; the press just reaches the app underneath too.
+fn want_escape(app: &AppHandle, wanted: bool) {
+    want(&ESCAPE, app, wanted);
+}
+
+/// What the card knows about its own selection.
+struct Card {
+    visible: bool,
+    selection: String,
+}
+
+static CARD: Mutex<Card> = Mutex::new(Card { visible: false, selection: String::new() });
+
+/// ⌘C is grabbed only while the card is up *and* has text selected in it.
+///
+/// The panel can never become key (B1), so a ⌘C pressed after selecting in the card goes to
+/// the app underneath, which copies its own selection, and a quick second press even starts
+/// a new translation. Grabbing ⌘C for exactly as long as the card holds a selection keeps
+/// every other ⌘C the app's, and the double-⌘C monitor never sees a grabbed press.
+///
+/// One lock for both facts, so a selection reported just as the card hides cannot leave
+/// ⌘C grabbed with no card on screen.
+fn update_card(app: &AppHandle, change: impl FnOnce(&mut Card)) {
+    let mut card = CARD.lock().unwrap_or_else(|e| e.into_inner());
+    change(&mut card);
+    want(&COPY, app, card.visible && !card.selection.is_empty());
+}
+
+fn card_shown(app: &AppHandle, visible: bool) {
+    update_card(app, |card| {
+        card.visible = visible;
+        // A new card starts with nothing selected; the webview clears its own on start.
+        card.selection.clear();
+    });
+}
+
+/// The webview reports its selection on every change.
+pub fn set_selection(app: &AppHandle, text: String) {
+    update_card(app, |card| card.selection = text);
+}
+
+/// The text selected in the card, if any. Only meaningful while ⌘C is grabbed.
+pub fn selection() -> String {
+    CARD.lock().unwrap_or_else(|e| e.into_inner()).selection.clone()
 }
 
 const LABEL: &str = "main";

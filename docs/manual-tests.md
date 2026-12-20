@@ -158,6 +158,19 @@ Date run: **2026-11-25** · Run by: **Claude**, scripted
 | Esc mid-stream | ✅ | request aborted, no `translation done` |
 | Double ⌘C over a streaming critique | ✅ | critique aborted, translation shown |
 
+### Copy from the card — Phase F3
+
+By hand, in the app (not yet run). The card never becomes key, so these are the checks a
+browser render can't make.
+
+| Check | Result | Notes |
+|---|---|---|
+| Drag in a translation card selects; the source app keeps focus; the card stays up | 🔲 | |
+| Select in the card, ⌘C, ⌘V in the source app → the selected words | 🔲 | not the app's own selection, and no new translation |
+| Card dismissed → ⌘C copies in the app again | 🔲 | Esc and click outside |
+| Copy button, then ⌘V → the translation alone, no notes | 🔲 | |
+| Drag in a critique card selects nothing | 🔲 | |
+
 ## Outcome
 
 Fill this in before advancing to Phase A2, and copy the verdict into the

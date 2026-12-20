@@ -53,6 +53,7 @@ gives you a button that opens the right settings pane.
 |---|---|
 | <kbd>⌥⌘E</kbd> | critique whatever is selected |
 | <kbd>⌘C</kbd> <kbd>⌘C</kbd> | translate whatever is selected: English into Russian, anything else into English |
+| <kbd>⌘C</kbd> in the card | copy what you selected in a translation; **Copy** under it takes the whole translation without the notes |
 | <kbd>Esc</kbd> | dismiss the card and abort the request — that press doesn't reach the app you're in |
 
 The card never takes keyboard focus, so your cursor stays exactly where it was — you can

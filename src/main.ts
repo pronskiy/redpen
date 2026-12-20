@@ -260,13 +260,21 @@ function renderNote(note: Note): string {
  * line of nothing but dashes is held back rather than flashed as a stray "-" under the
  * translation. A note shows once its phrase is complete; its explanation then streams in.
  */
+/** The translation alone, notes left out: what the card's Copy button puts on the pasteboard. */
+let translationText = "";
+
 function renderTranslation(md: string, done: boolean): string {
   const [rawBody, ...rest] = md.split(/^---\s*$/m);
   let body = rawBody;
   if (!done && !rest.length) body = body.replace(/\n-{1,3}\s*$/, "");
 
-  const paras = body.trim()
-    ? body.trim().split(/\n{2,}/).map((p) => `<p class="translation">${esc(p)}</p>`).join("")
+  translationText = body.trim();
+  const paras = translationText
+    ? translationText.split(/\n{2,}/).map((p) => `<p class="translation">${esc(p)}</p>`).join("")
+    : "";
+  // Only once the stream has ended, so a click can never copy half a sentence.
+  const copy = done && translationText
+    ? `<div class="tcopy"><button id="copy-translation" type="button">Copy</button></div>`
     : "";
 
   const notes = rest.join("---").split("\n")
@@ -275,8 +283,34 @@ function renderTranslation(md: string, done: boolean): string {
     .map((m) => `<li class="tnote"><span class="phrase">${esc(m[1])}</span>${m[2] ? ` <span class="gloss">${esc(m[2])}</span>` : ""}</li>`)
     .join("");
 
-  return paras + (notes ? `<ul class="tnotes">${notes}</ul>` : "");
+  return paras + copy + (notes ? `<ul class="tnotes">${notes}</ul>` : "");
 }
+
+// One listener for the life of the page: render() replaces the button on every delta.
+out.addEventListener("click", (e) => {
+  const button = (e.target as HTMLElement).closest<HTMLButtonElement>("#copy-translation");
+  if (!button) return;
+  invoke<boolean>("copy_text", { text: translationText })
+    .then((ok) => { button.textContent = ok ? "Copied" : "Couldn't copy"; })
+    .catch(() => { button.textContent = "Couldn't copy"; });
+});
+
+// The panel never becomes key, so a ⌘C after selecting here would go to the app underneath.
+// Rust grabs ⌘C while this reports a selection, and copies what it was last told.
+let reported = "";
+document.addEventListener("selectionchange", () => {
+  const text = mode === "translation" ? (window.getSelection()?.toString() ?? "") : "";
+  if (text === reported) return;
+  reported = text;
+  invoke("card_selection", { text }).catch(() => {});
+});
+
+let copiedTimer = 0;
+listen("card-copied", () => {
+  setStatus("copied");
+  clearTimeout(copiedTimer);
+  copiedTimer = window.setTimeout(() => { if (status.textContent === "copied") setStatus(""); }, 1200);
+});
 
 function render() {
   if (mode === "translation") {
@@ -318,6 +352,10 @@ listen<string>("critique-start", (e) => {
   buffer = "";
   streamDone = false;
   showingCritique = mode === "critique";
+  // Rust forgets the selection on show; forget it here too, so the next report is fresh.
+  window.getSelection()?.removeAllRanges();
+  reported = "";
+  translationText = "";
   out.innerHTML = "";
   setStatus(mode === "translation" ? "translating…" : "reading…");
 });

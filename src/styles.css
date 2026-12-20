@@ -61,6 +61,7 @@ html, body {
   -webkit-font-smoothing: antialiased;
   cursor: default;
   user-select: none;         /* reading, not harvesting — decision #1 */
+  -webkit-user-select: none; /* WebKit still wants the prefix */
 }
 
 body {
@@ -266,3 +267,20 @@ button:active { background: var(--control-active); }
 .tnote .phrase { font-weight: 600; color: var(--ink); }
 .tnote .phrase::after { content: " —"; font-weight: 400; color: var(--muted); }
 .tnote .gloss { color: var(--muted); }
+
+/* The translation is text to take away, unlike a critique (decision #1 still binds that):
+   it selects, and a selection is what a ⌘C copies while the card is up (decision #54). The
+   notes select too, for the odd phrase worth keeping. */
+:is(.translation, .tnotes) {
+  user-select: text;
+  -webkit-user-select: text;
+  cursor: text;
+}
+
+/* Copy sits between the translation and the notes' rule, so it reads as belonging to the
+   text above it and not to the notes below. Right-aligned, out of the line of reading. */
+.tcopy {
+  display: flex;
+  justify-content: flex-end;
+}
+.tcopy button { margin-top: 10px; }

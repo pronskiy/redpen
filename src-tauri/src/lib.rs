@@ -79,6 +79,31 @@ fn located() -> Option<anchor::Rect> {
     }
 }
 
+/// The card's Copy button: the translation without its notes.
+#[tauri::command]
+fn copy_text(text: String) -> bool {
+    let ok = capture::MacClipboard.write_text(&text);
+    println!("[redpen] copied {} chars from the card{}", text.chars().count(), if ok { "" } else { " — pasteboard refused" });
+    ok
+}
+
+/// The webview reports what is selected in the card, so a grabbed ⌘C knows what to copy.
+#[tauri::command]
+fn card_selection(app: tauri::AppHandle, text: String) {
+    panel::set_selection(&app, text);
+}
+
+/// ⌘C while the card has a selection. Only reachable while panel::set_selection holds the grab.
+fn copy_card_selection(app: &tauri::AppHandle) {
+    let text = panel::selection();
+    if text.is_empty() {
+        return;
+    }
+    if copy_text(text) {
+        let _ = app.emit("card-copied", ());
+    }
+}
+
 #[tauri::command]
 fn dismiss(app: tauri::AppHandle) {
     let aborted = app.state::<InFlight>().abort();
@@ -93,6 +118,8 @@ pub fn run() {
         .plugin(tauri_nspanel::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .invoke_handler(tauri::generate_handler![
+            card_selection,
+            copy_text,
             dismiss,
             open_accessibility_settings,
             ui_settings,
@@ -161,6 +188,11 @@ pub fn run() {
                         // Only registered while the panel is up (panel::want_escape).
                         if *shortcut == panel::escape() {
                             dismiss(_app.clone());
+                            return;
+                        }
+                        // Only registered while the card has a selection (panel::set_selection).
+                        if *shortcut == panel::copy() {
+                            copy_card_selection(_app);
                             return;
                         }
                         // Off the hotkey thread: capture sleeps ~50ms and can poll for a

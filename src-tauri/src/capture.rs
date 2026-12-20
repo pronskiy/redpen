@@ -149,6 +149,14 @@ mod mac {
         fn general() -> objc2::rc::Retained<NSPasteboard> {
             NSPasteboard::generalPasteboard()
         }
+
+        /// Put plain text on the pasteboard, replacing whatever was there. Only the card's
+        /// own copy uses this: capture reads and restores, it never writes text of its own.
+        pub fn write_text(&self, text: &str) -> bool {
+            let pb = Self::general();
+            pb.clearContents();
+            unsafe { pb.setString_forType(&NSString::from_str(text), NSPasteboardTypeString) }
+        }
     }
 
     impl Clipboard for MacClipboard {

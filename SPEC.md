@@ -13,6 +13,7 @@
 | 2026-08-26 | Reordered Epic A to A3 → A1 → A2; A3.1/A3.2 delivered; decisions #14–19 | Roman |
 | 2026-11-25 | Added Epic F (translate on double ⌘C); decisions #37–#43; §1–§3 and risks updated | Roman |
 | 2026-11-25 | Epic D fleshed out: card at the selection, starting with a probe gate; decisions #47–#49 | Roman |
+| 2026-12-20 | Epic F gains Phase F3: the translation card selects and copies; decisions #54–#55; §2 and risks updated | Roman |
 
 ### Status legend
 
@@ -20,7 +21,7 @@
 
 ### Current focus
 
-**Next: Epic D — built; its remaining guardrails need Roman (by eye, two displays, a day with the switches on).** Epic F: only its dogfood week. Epic F is built; only its dogfood week is left (Roman). The MVP validation items
+**Next: Epic D — built; its remaining guardrails need Roman (by eye, two displays, a day with the switches on).** Epic F: its dogfood week, and the F3 guardrails (select and copy from the card) checked in the app, both Roman. The MVP validation items
 below still need Roman and don't block it.
 
 **Now on:** the MVP is code-complete. What remains is **validation, not building.**
@@ -90,6 +91,7 @@ Consequence for priorities: the panel (Epics B–C) carries no defensible value 
 | Response contract | Markdown critique + trailing ```json block with error tags | Journal (Epic E) needs structured tags from day one even though the journal ships later. Tags at the *end* so the user reads prose, not streaming JSON |
 | Core principle | **Never insert, replace, or paste anything** | The entire thesis. No paste-back code path exists in this codebase |
 | Translation trigger | Double ⌘C (≤ ~400 ms), seen by a passive global NSEvent key monitor; the pasteboard is read, not written | Never consumes ⌘C and needs no permission beyond Accessibility. The target app has already copied, so no synthetic ⌘C and no restore. Decision #38 |
+| Copy from the translation card | Translation text selects; ⌘C is grabbed as a hotkey only while the card is up with a selection; a Copy button takes the translation without its notes. The critique card stays unselectable | The panel is never key, so a plain ⌘C would reach the app underneath. redpen writes the pasteboard only on an explicit copy, and still never pastes. Decisions #54, #55 |
 | Translation model | `translate_model` (default `claude-sonnet-5`), `translate_effort` `low`, prompt compiled in | Must beat a browser tab on speed; low effort is the lever, not a smaller model. Decisions #43, #44 |
 | Caret positioning | Epic D: AX selection rect → field frame → mouse, in `anchor.rs` on `objc2-application-services`; apps asked to build their tree on activation | Measured per app by `scripts/ax-probe.swift` (D1). Decisions #48–#52 | Raw AX C API from Rust is ~120 lines of unsafe FFI; a `@_cdecl` Swift function is 15 lines. Panel positions at the mouse cursor until then |
 | Model | `claude-sonnet-5`, adaptive thinking, `output_config.effort: "medium"` | Decision #25 (supersedes #15). Effort — not model tier — is the latency lever; thinking is on by default and renders as a blank card until it finishes (decision #16). This tier does not accept `fallbacks` (decision #24) |
@@ -473,7 +475,7 @@ Rough plan: append tags + timestamp to a local store (SQLite via `rusqlite`, or 
 
 **Steps (detail):**
 
-- **F2.1 — Render.** Deliverable: the translation is the main text of the card; notes sit below a hairline as a short list, the source phrase in bold. Same tokens, font size and vibrancy as the critique card; `user-select: none` stays, as it is for the critique.
+- **F2.1 — Render.** Deliverable: the translation is the main text of the card; notes sit below a hairline as a short list, the source phrase in bold. Same tokens, font size and vibrancy as the critique card; `user-select: none` stays, as it is for the critique. *Reversed for the translation by #54 (Phase F3).*
 - **F2.2 — Mode.** Deliverable: the start event carries `{ mode: "critique" | "translate" }` (or translation gets its own events; builder's call), and the webview dispatches the deltas to the matching renderer. A critique started after a translation, and the other way round, renders correctly.
 - **F2.3 — Docs.** Deliverable: the F1/F2 guardrail checks written up in `docs/manual-tests.md` so they can be rerun on every Tauri or plugin bump; README gains a `⌘C ⌘C` row.
 
@@ -485,6 +487,32 @@ Rough plan: append tags + timestamp to a local store (SQLite via `rusqlite`, or 
 | Abort | Esc mid-stream → request aborted, no done event | ✅ | 2026-11-25, 1,000-char text, Esc right after the first token |
 | Replace | Double ⌘C while a critique streams → critique aborted, translation shown | ✅ | 2026-11-25: no `critique done`, translation in 662 ms from the press |
 | Dogfood | A week without opening the Google Translate tab; Roman's verdict recorded here | 🔲 | |
+
+#### Phase F3 — Copy from the card
+
+Asked for by Roman on 2026-12-20: nothing could be taken away from the card, so a translation had to be retyped. Decisions #54, #55.
+
+| Step | Description | Status | Notes |
+|------|-------------|--------|-------|
+| F3.1 | Translation and notes select; the critique card stays `user-select: none` | ✅ | `-webkit-user-select` added on the body too, since WebKit ignores the bare property. `acceptFirstMouse` on, so a click or a drag reaches a panel that is never key |
+| F3.2 | ⌘C copies the card's selection while the card is up | ✅ | the webview reports its selection; `panel.rs` grabs ⌘C only while the card is visible and the selection non-empty, under one lock with visibility. Status reads "copied" for a moment |
+| F3.3 | Copy button: the translation alone, without the notes | ✅ | between the translation and the notes' rule, shown once the stream ends; `copy_text` writes the pasteboard. Checked in a browser render with a mocked Tauri: the copied text had no notes |
+
+**Steps (detail):**
+
+- **F3.1 — Selectable.** Deliverable: `.translation` and `.tnotes` take `user-select: text`; nothing else in the card does. The window config sets `acceptFirstMouse`, without which the first click on a window that is never key may only try to focus it.
+- **F3.2 — ⌘C.** Deliverable: a `selectionchange` listener invokes `card_selection` with the selected text, only in translation mode; `panel::set_selection` stores it and grabs ⌘C (the same `Grab` as Esc) while the card is visible with a non-empty selection; show and hide clear it. The grabbed press writes the selection with `MacClipboard::write_text` and emits `card-copied`. A grabbed press never reaches the double-⌘C monitor, so it cannot start a translation.
+- **F3.3 — Button.** Deliverable: a Copy button after the last translation paragraph, rendered only after `critique-done`, copying `translationText` (the body before `---`, trimmed). The label turns to "Copied".
+
+**Exit guardrails — Phase F3 → done**
+
+| Guardrail | Criteria (pass/fail) | Status | Actual outcome |
+|-----------|----------------------|--------|----------------|
+| Select | A drag in the translation card selects text, the source app keeps focus, and the card stays up | 🔲 | |
+| ⌘C copies the card | Select in the card, ⌘C, ⌘V in the source app → the selected words, not the app's own selection; no new translation | 🔲 | |
+| ⌘C given back | After the card is dismissed (Esc, click outside), ⌘C copies in the app as before | 🔲 | |
+| Button | Copy, then ⌘V → the translation alone, no notes | 🔲 | |
+| Critique untouched | A drag in a critique card selects nothing | 🔲 | |
 
 ---
 
@@ -500,7 +528,7 @@ Rough plan: append tags + timestamp to a local store (SQLite via `rusqlite`, or 
 | Accessibility permission reset after each dev rebuild | High | Low (annoyance) | Closed for local builds by `scripts/dev-cert.sh`: a certificate moves the designated requirement off the binary hash, so one grant survives every later build. Releases stay ad-hoc and still reset on update — that needs a Developer ID |
 | Apple ships a "teach me" / learner mode in Writing Tools | Low | High | Personal tool, not a business — impact is motivational, not financial. Journal + own-prompt control remain out of Apple's scope; re-evaluate at each WWDC |
 | Double ⌘C misfires or interferes with ordinary copy | Low | Med | Passive monitor never consumes ⌘C; suppressed during ⌥⌘E capture; F1 guardrails count false triggers |
-| Ru→en translation becomes a ghostwriter and erodes the critique habit | Med | Med | Separate mode, card stays `user-select: none`; Roman's dogfood verdict (F2) |
+| Ru→en translation becomes a ghostwriter and erodes the critique habit | Med | Med | Separate mode; the critique card stays `user-select: none` (the translation card selects since #54, so the guard is now the habit, not the UI); Roman's dogfood verdict (F2) |
 | The fast model tier rejects `effort` or adaptive thinking | Med | Low | Gate per model like `fallbacks` (#24); checked against the live API in F1.3 |
 | Double ⌘C is blind wherever secure input is on (Terminal's Secure Keyboard Entry, password fields). **A running Terminal with Secure Keyboard Entry holds it from the background too, blinding double ⌘C in every app** | High for Terminal users | Med | macOS hides keystrokes from global monitors there; no observing API can see them. Documented limitation, same as capture under secure input |
 
@@ -563,6 +591,8 @@ Rough plan: append tags + timestamp to a local store (SQLite via `rusqlite`, or 
 | 51 | 2026-11-25 | The AX lookup is Rust on `objc2-application-services`, not a Swift shim — reverses the approach in #9 | #9 weighed ~120 lines of hand-written unsafe FFI against 15 lines of Swift. The probe showed the real job is a dozen calls plus a tree walk, and `objc2-application-services` wraps them with types, in the same `objc2` family the app already depends on. No Swift toolchain step in the build or CI | Claude |
 | 52 | 2026-11-25 | `AXManualAccessibility` is set on every app as it activates; `AXEnhancedUserInterface` only on Chromium browsers | Electron and Chromium build their tree on request and need 1–2 s, so asking at the hotkey is too late. Electron's switch is a no-op elsewhere. Chromium ignores it and needs `AXEnhancedUserInterface`, which has a reputation for odd window animations in native apps, so it goes to a fixed list of Chromium bundle ids only. Without it Chrome gave no anchor in the D2 check; with it, the selection rect in 5 ms | Claude |
 | 53 | 2026-11-25 | The critique prompt is compiled into the app; `system_prompt_path` becomes an optional override — refines #23 | A fresh install wrote `system_prompt_path: ""`, loaded an empty prompt, and every ⌥⌘E failed with "system prompt is empty" (issue #3); only a repo checkout made it work. Same pattern as the translate prompt (#43): empty or unreadable path → the bundled `prompts/critique.md`. Pointing the path at a checkout still hot-reloads, so tuning works as before | Claude |
+| 54 | 2026-12-20 | The translation card selects and copies: a Copy button for the translation alone, and ⌘C on a selection in the card. Reverses the `user-select: none` half of the ghostwriter mitigation, for translation only | Roman couldn't take anything away from the card and asked for both. The button leaves the notes out because they are for reading, not for pasting. The critique card stays unselectable: #1 and #18 still bind it. redpen now writes the pasteboard, but only on an explicit copy; there is still no paste path | Roman |
+| 55 | 2026-12-20 | ⌘C reaches the card by a hotkey grab held only while the card is up with a selection, like Esc (#36) | The panel is never key (B1), so selection alone was useless: ⌘C went to the app underneath, and a quick second press started a new translation. Making the panel key on click would undo B1. Holding the grab only while there is a selection keeps every other ⌘C the app's, and visibility and selection share one lock so a late selection report cannot leave ⌘C grabbed with no card | Claude |
 
 ---
 
