@@ -508,10 +508,10 @@ Asked for by Roman on 2026-12-20: nothing could be taken away from the card, so 
 
 | Guardrail | Criteria (pass/fail) | Status | Actual outcome |
 |-----------|----------------------|--------|----------------|
-| Select | A drag in the translation card selects text, the source app keeps focus, and the card stays up | 🔲 | |
-| ⌘C copies the card | Select in the card, ⌘C, ⌘V in the source app → the selected words, not the app's own selection; no new translation | 🔲 | |
-| ⌘C given back | After the card is dismissed (Esc, click outside), ⌘C copies in the app as before | 🔲 | |
-| Button | Copy, then ⌘V → the translation alone, no notes | 🔲 | |
+| Select | A drag in the translation card selects text, the source app keeps focus, and the card stays up | ✅ | Roman, `tauri dev`, 2026-12-20: "всё нормально работает" across the four checks he was given; no per-check detail |
+| ⌘C copies the card | Select in the card, ⌘C, ⌘V in the source app → the selected words, not the app's own selection; no new translation | ✅ | Roman, `tauri dev`, 2026-12-20: "всё нормально работает" across the four checks he was given; no per-check detail |
+| ⌘C given back | After the card is dismissed (Esc, click outside), ⌘C copies in the app as before | ✅ | Roman, `tauri dev`, 2026-12-20: "всё нормально работает" across the four checks he was given; no per-check detail |
+| Button | Copy, then ⌘V → the translation alone, no notes | ✅ | Roman, `tauri dev`, 2026-12-20: "всё нормально работает" across the four checks he was given; no per-check detail |
 | Critique untouched | A drag in a critique card selects nothing | 🔲 | |
 
 ---

@@ -160,15 +160,15 @@ Date run: **2026-11-25** · Run by: **Claude**, scripted
 
 ### Copy from the card — Phase F3
 
-By hand, in the app (not yet run). The card never becomes key, so these are the checks a
+By hand, in the app. Run 2026-12-20 by **Roman** in `tauri dev`: reported as working, without per-check detail; the critique check was not on his list. The card never becomes key, so these are the checks a
 browser render can't make.
 
 | Check | Result | Notes |
 |---|---|---|
-| Drag in a translation card selects; the source app keeps focus; the card stays up | 🔲 | |
-| Select in the card, ⌘C, ⌘V in the source app → the selected words | 🔲 | not the app's own selection, and no new translation |
-| Card dismissed → ⌘C copies in the app again | 🔲 | Esc and click outside |
-| Copy button, then ⌘V → the translation alone, no notes | 🔲 | |
+| Drag in a translation card selects; the source app keeps focus; the card stays up | ✅ | |
+| Select in the card, ⌘C, ⌘V in the source app → the selected words | ✅ | not the app's own selection, and no new translation |
+| Card dismissed → ⌘C copies in the app again | ✅ | Esc and click outside |
+| Copy button, then ⌘V → the translation alone, no notes | ✅ | |
 | Drag in a critique card selects nothing | 🔲 | |
 
 ## Outcome
