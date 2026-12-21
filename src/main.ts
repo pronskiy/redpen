@@ -263,6 +263,10 @@ function renderNote(note: Note): string {
 /** The translation alone, notes left out: what the card's Copy button puts on the pasteboard. */
 let translationText = "";
 
+/** Two overlapping sheets, after SF Symbols' doc.on.doc; a tick once the copy has landed. */
+const COPY_ICON = `<svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"><rect x="5.5" y="5.5" width="8" height="8.5" rx="1.8"/><path d="M10.5 3.4v-.1a1.8 1.8 0 0 0-1.8-1.8H4.3a1.8 1.8 0 0 0-1.8 1.8v5.4a1.8 1.8 0 0 0 1.8 1.8h.2"/></svg>`;
+const DONE_ICON = `<svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 8.5l3 3 6-7"/></svg>`;
+
 function renderTranslation(md: string, done: boolean): string {
   const [rawBody, ...rest] = md.split(/^---\s*$/m);
   let body = rawBody;
@@ -274,7 +278,7 @@ function renderTranslation(md: string, done: boolean): string {
     : "";
   // Only once the stream has ended, so a click can never copy half a sentence.
   const copy = done && translationText
-    ? `<div class="tcopy"><button id="copy-translation" type="button">Copy</button></div>`
+    ? `<div class="tcopy"><button id="copy-translation" type="button" title="Copy translation" aria-label="Copy translation">${COPY_ICON}</button></div>`
     : "";
 
   const notes = rest.join("---").split("\n")
@@ -290,9 +294,20 @@ function renderTranslation(md: string, done: boolean): string {
 out.addEventListener("click", (e) => {
   const button = (e.target as HTMLElement).closest<HTMLButtonElement>("#copy-translation");
   if (!button) return;
-  invoke<boolean>("copy_text", { text: translationText })
-    .then((ok) => { button.textContent = ok ? "Copied" : "Couldn't copy"; })
-    .catch(() => { button.textContent = "Couldn't copy"; });
+  const settle = (ok: boolean) => {
+    button.innerHTML = ok ? DONE_ICON : COPY_ICON;
+    button.classList.toggle("done", ok);
+    button.title = ok ? "Copied" : "Couldn't copy";
+    if (!ok) return;
+    // Back to the copy icon, so a second copy looks like one.
+    window.setTimeout(() => {
+      if (!button.isConnected) return;
+      button.innerHTML = COPY_ICON;
+      button.classList.remove("done");
+      button.title = "Copy translation";
+    }, 1500);
+  };
+  invoke<boolean>("copy_text", { text: translationText }).then(settle).catch(() => settle(false));
 });
 
 // The panel never becomes key, so a ⌘C after selecting here would go to the app underneath.

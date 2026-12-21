@@ -74,6 +74,34 @@ pub fn convert(window: &WebviewWindow<Wry>) -> tauri::Result<()> {
     // app keeps focus while the panel stays readable.
     panel.set_hides_on_deactivate(false);
 
+    // Hover. WKWebView tracks the mouse only while its window is key (WebKit's
+    // `trackingAreaOptions()`: always-on tracking is kept for legacy scrollbars), and this
+    // panel is never key, so `:hover` never fired. A second tracking area, active always and
+    // owned by the webview itself, hands it the same mouseMoved/entered/exited it would get
+    // in a key window. Cursor updates still don't reach a window that isn't key.
+    let _ = window.with_webview(|webview| unsafe {
+        use objc2::runtime::AnyObject;
+        use objc2::AllocAnyThread;
+        use objc2_app_kit::{NSTrackingArea, NSTrackingAreaOptions, NSView};
+        let ptr = webview.inner();
+        if ptr.is_null() {
+            return;
+        }
+        let view = &*(ptr as *const NSView);
+        let owner = &*(ptr as *const AnyObject);
+        let area = NSTrackingArea::initWithRect_options_owner_userInfo(
+            NSTrackingArea::alloc(),
+            objc2_foundation::NSRect::ZERO, // InVisibleRect: follows the view's bounds
+            NSTrackingAreaOptions::MouseMoved
+                | NSTrackingAreaOptions::MouseEnteredAndExited
+                | NSTrackingAreaOptions::ActiveAlways
+                | NSTrackingAreaOptions::InVisibleRect,
+            Some(owner),
+            None,
+        );
+        view.addTrackingArea(&area);
+    });
+
     Ok(())
 }
 

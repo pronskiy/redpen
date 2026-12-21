@@ -278,9 +278,30 @@ button:active { background: var(--control-active); }
 }
 
 /* Copy sits between the translation and the notes' rule, so it reads as belonging to the
-   text above it and not to the notes below. Right-aligned, out of the line of reading. */
+   text above it and not to the notes below. Right-aligned, out of the line of reading: a
+   bare icon until the pointer is on it, the way toolbar buttons in a popover behave. The
+   negative right margin lines the icon, not its hover plate, up with the text edge. */
 .tcopy {
   display: flex;
   justify-content: flex-end;
+  margin: 4px -6px -4px 0;
 }
-.tcopy button { margin-top: 10px; }
+.tcopy button {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+  transition: background-color 0.12s, color 0.12s;
+}
+/* :hover only works because panel.rs gives the webview a tracking area that stays on in a
+   window that is never key. */
+.tcopy button:hover { background: var(--control); color: var(--ink); }
+.tcopy button:active { background: var(--control-active); }
+.tcopy button.done { color: var(--added); }
+@media (prefers-reduced-motion: reduce) { .tcopy button { transition: none; } }

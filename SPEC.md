@@ -14,6 +14,7 @@
 | 2026-11-25 | Added Epic F (translate on double ⌘C); decisions #37–#43; §1–§3 and risks updated | Roman |
 | 2026-11-25 | Epic D fleshed out: card at the selection, starting with a probe gate; decisions #47–#49 | Roman |
 | 2026-12-20 | Epic F gains Phase F3: the translation card selects and copies; decisions #54–#55; §2 and risks updated | Roman |
+| 2026-12-21 | F3.4: Copy becomes an icon with hover; decision #56 | Roman |
 
 ### Status legend
 
@@ -497,6 +498,7 @@ Asked for by Roman on 2026-12-20: nothing could be taken away from the card, so 
 | F3.1 | Translation and notes select; the critique card stays `user-select: none` | ✅ | `-webkit-user-select` added on the body too, since WebKit ignores the bare property. `acceptFirstMouse` on, so a click or a drag reaches a panel that is never key |
 | F3.2 | ⌘C copies the card's selection while the card is up | ✅ | the webview reports its selection; `panel.rs` grabs ⌘C only while the card is visible and the selection non-empty, under one lock with visibility. Status reads "copied" for a moment |
 | F3.3 | Copy button: the translation alone, without the notes | ✅ | between the translation and the notes' rule, shown once the stream ends; `copy_text` writes the pasteboard. Checked in a browser render with a mocked Tauri: the copied text had no notes |
+| F3.4 | Copy as an icon with a hover plate; hover made to work in a panel that is never key | ✅ | Roman, 2026-12-21: the text button looked poor. Icon after SF Symbols' doc.on.doc, a tick for 1.5 s after a copy. An always-on tracking area owned by the webview (#56). Checked in a browser render, light and dark; hover in the app needs Roman's eye |
 
 **Steps (detail):**
 
@@ -513,6 +515,7 @@ Asked for by Roman on 2026-12-20: nothing could be taken away from the card, so 
 | ⌘C given back | After the card is dismissed (Esc, click outside), ⌘C copies in the app as before | ✅ | Roman, `tauri dev`, 2026-12-20: "всё нормально работает" across the four checks he was given; no per-check detail |
 | Button | Copy, then ⌘V → the translation alone, no notes | ✅ | Roman, `tauri dev`, 2026-12-20: "всё нормально работает" across the four checks he was given; no per-check detail |
 | Critique untouched | A drag in a critique card selects nothing | 🔲 | |
+| Hover | The pointer over the Copy icon shows its plate while the source app keeps focus | 🔲 | |
 
 ---
 
@@ -593,6 +596,7 @@ Asked for by Roman on 2026-12-20: nothing could be taken away from the card, so 
 | 53 | 2026-11-25 | The critique prompt is compiled into the app; `system_prompt_path` becomes an optional override — refines #23 | A fresh install wrote `system_prompt_path: ""`, loaded an empty prompt, and every ⌥⌘E failed with "system prompt is empty" (issue #3); only a repo checkout made it work. Same pattern as the translate prompt (#43): empty or unreadable path → the bundled `prompts/critique.md`. Pointing the path at a checkout still hot-reloads, so tuning works as before | Claude |
 | 54 | 2026-12-20 | The translation card selects and copies: a Copy button for the translation alone, and ⌘C on a selection in the card. Reverses the `user-select: none` half of the ghostwriter mitigation, for translation only | Roman couldn't take anything away from the card and asked for both. The button leaves the notes out because they are for reading, not for pasting. The critique card stays unselectable: #1 and #18 still bind it. redpen now writes the pasteboard, but only on an explicit copy; there is still no paste path | Roman |
 | 55 | 2026-12-20 | ⌘C reaches the card by a hotkey grab held only while the card is up with a selection, like Esc (#36) | The panel is never key (B1), so selection alone was useless: ⌘C went to the app underneath, and a quick second press started a new translation. Making the panel key on click would undo B1. Holding the grab only while there is a selection keeps every other ⌘C the app's, and visibility and selection share one lock so a late selection report cannot leave ⌘C grabbed with no card | Claude |
+| 56 | 2026-12-21 | The webview gets a second tracking area, active always and owned by the webview, so `:hover` works in the card | WKWebView tracks the mouse only while its window is key unless legacy scrollbars are on (WebKit's `trackingAreaOptions()`, read in the source), and the panel is never key (B1), so no hover had ever fired. Feeding the webview the same mouse events from an always-on area is one call at conversion; forwarding the mouse from a global monitor to JS would have been a second hover system. Cursor shapes still don't change, since cursor updates need a key window | Claude |
 
 ---
 

@@ -170,6 +170,7 @@ browser render can't make.
 | Card dismissed → ⌘C copies in the app again | ✅ | Esc and click outside |
 | Copy button, then ⌘V → the translation alone, no notes | ✅ | |
 | Drag in a critique card selects nothing | 🔲 | |
+| Pointer over the Copy icon → hover plate, source app keeps focus | 🔲 | always-on tracking area, decision #56 |
 
 ## Outcome
 
