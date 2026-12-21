@@ -15,6 +15,7 @@
 | 2026-11-25 | Epic D fleshed out: card at the selection, starting with a probe gate; decisions #47–#49 | Roman |
 | 2026-12-20 | Epic F gains Phase F3: the translation card selects and copies; decisions #54–#55; §2 and risks updated | Roman |
 | 2026-12-21 | F3.4: Copy becomes an icon with hover; decision #56 | Roman |
+| 2026-12-21 | Added Epic G (keyboard-layout switcher); decisions #57–#64; §1–§3, risks and current focus updated | Roman |
 
 ### Status legend
 
@@ -22,7 +23,9 @@
 
 ### Current focus
 
-**Next: Epic D — built; its remaining guardrails need Roman (by eye, two displays, a day with the switches on).** Epic F: its dogfood week, and the F3 guardrails (select and copy from the card) checked in the app, both Roman. The MVP validation items
+**Next: Epic G — keyboard-layout switcher, starting with the G1 detector probe.** Roman wants to turn Caramba off; the design is waiting for his approval.
+
+**Before that: Epic D — built; its remaining guardrails need Roman (by eye, two displays, a day with the switches on).** Epic F: its dogfood week, and the F3 guardrails (select and copy from the card) checked in the app, both Roman. The MVP validation items
 below still need Roman and don't block it.
 
 **Now on:** the MVP is code-complete. What remains is **validation, not building.**
@@ -67,6 +70,8 @@ redpen is a macOS menu-bar app for a non-native English writer who wants to *imp
 
 A second mode (Epic F) covers the opposite need, reading rather than writing: press ⌘C twice quickly on text you can't read and the same card shows a translation (English → Russian, anything else → English) with notes on idioms and false friends. It replaces the round trip through a Google Translate tab.
 
+A third part (Epic G) is a utility with no teaching in it: a keyboard-layout switcher that fixes text typed in the wrong layout ("ghbdtn" → "привет") and converts a word or selection on a key. It replaces Caramba Switcher, whose bugs Roman cannot fix. It lives in redpen because redpen already holds the Accessibility grant, the Rust/objc2 stack and the menu-bar presence it needs.
+
 ### Positioning vs Apple Intelligence Writing Tools
 
 As of macOS Tahoe (26.x), Apple ships system-wide Writing Tools: Proofread with per-change explanations, Rewrite (incl. a custom "describe your change" prompt), popup-near-text UX. **The mechanics of redpen are commodity — Apple gives them away for free.** redpen is justified only by what Apple structurally won't build:
@@ -90,9 +95,10 @@ Consequence for priorities: the panel (Epics B–C) carries no defensible value 
 | LLM | Anthropic Messages API only, SSE streaming, configurable `base_url` | One provider keeps v1 small; custom base_url gives proxies/compatible endpoints for free. Multi-provider is explicitly out of scope for v1 |
 | Config | Strict JSON at `~/Library/Application Support/redpen/config.json`, hot-reloaded; the system prompt is a Markdown file compiled into the app, overridable by `system_prompt_path` (#53) | The system prompt gets edited dozens of times a day during tuning; an editor beats any settings UI — and an escaped 141-line JSON string would beat neither. Annotated copy: `config.example.jsonc`, parsed by nothing |
 | Response contract | Markdown critique + trailing ```json block with error tags | Journal (Epic E) needs structured tags from day one even though the journal ships later. Tags at the *end* so the user reads prose, not streaming JSON |
-| Core principle | **Never insert, replace, or paste anything** | The entire thesis. No paste-back code path exists in this codebase |
+| Core principle | **Never insert, replace, or paste anything** — in the critique and the translation | The entire thesis. The one exception is the layout switcher (Epic G, #58), which re-enters keys the user just typed in the wrong layout and never changes wording |
 | Translation trigger | Double ⌘C (≤ ~400 ms), seen by a passive global NSEvent key monitor; the pasteboard is read, not written | Never consumes ⌘C and needs no permission beyond Accessibility. The target app has already copied, so no synthetic ⌘C and no restore. Decision #38 |
 | Copy from the translation card | Translation text selects; ⌘C is grabbed as a hotkey only while the card is up with a selection; a Copy button takes the translation without its notes. The critique card stays unselectable | The panel is never key, so a plain ⌘C would reach the app underneath. redpen writes the pasteboard only on an explicit copy, and still never pastes. Decisions #54, #55 |
+| Layout switcher | Active `CGEventTap` inside redpen on its own thread; fixes by switching the layout and replaying the same keycodes; acts only in editable text fields; detector v1 is macOS's `NSSpellChecker` both ways, no bundled data | Decisions #59–#63. The tap is the only way to hold the user's next keys while a fix is typed; the spell checker needs no shipped dictionaries. G1 gates the detector before anything sits in the keystroke path |
 | Translation model | `translate_model` (default `claude-sonnet-5`), `translate_effort` `low`, prompt compiled in | Must beat a browser tab on speed; low effort is the lever, not a smaller model. Decisions #43, #44 |
 | Caret positioning | Epic D: AX selection rect → field frame → mouse, in `anchor.rs` on `objc2-application-services`; apps asked to build their tree on activation | Measured per app by `scripts/ax-probe.swift` (D1). Decisions #48–#52 | Raw AX C API from Rust is ~120 lines of unsafe FFI; a `@_cdecl` Swift function is 15 lines. Panel positions at the mouse cursor until then |
 | Model | `claude-sonnet-5`, adaptive thinking, `output_config.effort: "medium"` | Decision #25 (supersedes #15). Effort — not model tier — is the latency lever; thinking is on by default and renders as a blank card until it finishes (decision #16). This tier does not accept `fallbacks` (decision #24) |
@@ -136,6 +142,8 @@ Consequence for priorities: the panel (Epics B–C) carries no defensible value 
 Hotkey fires → text is captured through the pasteboard → streamed to Anthropic → deltas render live in a non-activating translucent panel near the mouse. Focus never leaves the app the user is typing in.
 
 Second entry point (Epic F): a passive key monitor sees ⌘C twice within ~400 ms → reads the text the target app just put on the pasteboard (no synthetic ⌘C, no restore) → `llm.rs` with the translate prompt and model → the same panel, rendered in translate mode.
+
+Third (Epic G): an active `CGEventTap` on its own thread buffers keycodes per word → at a word boundary, the keys rendered in both layouts (`UCKeyTranslate`) go through the detector (`NSSpellChecker` both ways) → a wrong layout is fixed inside the callback: switch the input source, Backspaces, the same keycodes replayed at the session tap. An Accessibility check of the focused element, cached off the tap thread, keeps it out of anything that is not a text field. A watchdog keeps the tap alive; the tray shows its state.
 
 ---
 
@@ -519,6 +527,118 @@ Asked for by Roman on 2026-12-20: nothing could be taken away from the card, so 
 
 ---
 
+### Epic G — Keyboard-layout switcher · Next
+
+**Goal:** turn Caramba Switcher off for good. Text typed in the wrong layout ("ghbdtn") is fixed as it is typed ("привет") and the layout follows, and one configurable key converts the last word or the selection by hand. Roman runs it every day from the first build and reports what goes wrong; every bug is fixed in redpen, which Caramba never allowed (decision #57).
+**Success metrics:** Roman uninstalls Caramba; across a week of his normal typing, at most one wrong auto-fix a day and every one undone by one press of the convert key; no shortcut ever turned into a switch; the switcher never goes quiet without saying why in the tray menu.
+
+**Why, in Roman's words (2026-12-21):** Caramba has bugs that drive him mad, it is a black box, and his reports go nowhere. Two he named:
+
+1. **A shortcut gets read as a mistyped word.** In Mimestream, the mail client, Roman uses Gmail's single-letter shortcuts; pressing `e` (archive) again and again makes Caramba treat the letters as wrong-layout text and act on them. The message list is not a text field, which is exactly what Caramba never checks.
+2. **It stops switching until restarted.** Sometimes it goes quiet and stays quiet until the app is relaunched.
+
+Both are anti-goals: a build that shows either one has failed, however well it switches otherwise. More bugs will come from memory; each gets a row in the G3 table as it does.
+
+**Prior art, from a static teardown of Caramba Switcher Pro 2026.10.07 (2026-12-21):** a Rust core on the same `objc2` crates redpen uses, behind a Swift menu-bar shell. One active `CGEventTap` at HID level (key down/up, flags changed, left mouse); Accessibility is the only permission. It renders the buffered keycodes in both layouts with `UCKeyTranslate` and lets a classifier choose; the classifier's rules are a signed, compressed file downloaded from the vendor's CDN, not shipped in the app. The fix runs synchronously inside the tap callback: `TISSelectInputSource` with read-back and retry, Backspaces, then the same keycodes replayed at the session tap, below its own tap so they never come back through it. It never asks the target app anything through Accessibility, which is the likeliest root of bug 1. Their rules file is not used here (decision #60).
+
+**Behaviour (agreed with Roman 2026-12-21):**
+
+- **In scope:** automatic switching, and a convert key for the last word or the selection. The key is a setting: double Shift (default, as in Caramba), a lone Option tap, and the like.
+- **Out of scope:** switching layouts with a lone Shift, typo autocorrect, ё restoration, paste without formatting. Roman uses none of them.
+- **Languages:** the two layouts Roman has, U.S. and Russian. The switcher works between exactly one Latin and one Cyrillic keyboard layout among the enabled input sources; with any other set it stays off and the tray says why.
+- **Daily use from day one, no shadow mode.** So the first build is conservative: a miss costs one press of the convert key, a wrong switch costs trust.
+- **When it fixes:** at a word boundary only (space, Return, Tab, punctuation that is punctuation in both layouts), never mid-word. *Claude's call (#61): fewer wrong switches; mid-word can come later if Roman misses it.*
+- **The convert key** on the last word swaps it to the other layout and switches the layout; on a selection it converts the selection. Pressed right after an auto-fix, it undoes that fix and adds the word to the exceptions, without asking (#62).
+- **Never acts:** outside an editable text field; while secure input is on; on any key chord with ⌘ or ⌃ (the chord clears the buffer); in apps set to off.
+- **Per-app modes:** `auto` (default), `manual` (convert key only), `off`, and `trust` (act without the text-field check, for apps that don't report their focus). Built in: Ghostty (`com.mitchellh.ghostty`) is `manual`, agreed with Roman: commands and paths are not dictionary words, so auto-fix would help little and misfire some. Telegram is the open case, see G2.4.
+- **Off switch** in the tray menu. The menu also shows the switcher's state: on, off, or quiet and why (no permission, secure input held by an app, unsupported layouts, tap restarting).
+- **Journal:** every auto-fix, convert and undo is appended to a local file: time, app bundle id, the word before and after. Only corrected words, never the keystroke stream. It is what Roman's "it broke again in Slack" gets debugged from.
+
+#### Phase G1 — Detector probe (gate)
+
+Before anything sits in the keystroke path, find out whether macOS's own spell checker can tell the layouts apart well and fast enough. Checked by hand on 2026-12-21: `NSSpellChecker` on this Mac has `en` and `ru`; "ghbdtn" is misspelled in English and its Russian rendering "привет" is correct, "git" is correct and "пше" is not.
+
+| Step | Description | Status | Notes |
+|------|-------------|--------|-------|
+| G1.1 | `switcher/layout.rs`: find the Latin and Cyrillic layouts, render a keycode sequence in either with `UCKeyTranslate` | 🔲 | |
+| G1.2 | `switcher/detect.rs`: the decision rule, pure, over an injected spell-check trait; unit tests with a fake dictionary | 🔲 | |
+| G1.3 | Probe binary: the rule over a word corpus with the real `NSSpellChecker`; prints false switches, misses and latency | 🔲 | |
+
+**Steps (detail):**
+
+- **G1.1 — Layouts.** Deliverable: `TISCreateInputSourceList` filtered to enabled keyboard layouts (input methods that are not layouts, such as Character Palette and Press and Hold, both enabled on Roman's Mac, are ignored); Roman's are U.S. and Apple "Russian", not "Russian – PC"; classify each as Latin or Cyrillic by rendering the letter keys; `render(keys: &[(keycode, flags)], layout) -> String` through `UCKeyTranslate` with the layout's `kTISPropertyUnicodeKeyLayoutData`, keeping dead-key state. No hand-written character tables: the Mac "Russian" layout and "Russian – PC" put punctuation on different keys, and rendering handles both. TIS and `UCKeyTranslate` have no objc2 binding; a small `extern "C"` block against Carbon is expected.
+- **G1.2 — Rule.** Deliverable: `fn decide(typed: &str, other: &str, ctx) -> Decision` where `typed` is the word as rendered in the active layout and `other` the same keys in the other one. v1 rule, conservative on purpose: switch only if `typed` is misspelled in its language, `other` is spelled correctly in its language, the word is at least 2 letters, it matches no shape filter (digits mixed with letters, URL- or path-like, all caps of 2–5 letters, which are likely abbreviations), and it is not in the exceptions. A run of one repeated letter ("eee") is never a word. Both unknown → leave it alone. Tests cover each clause with a fake dictionary.
+- **G1.3 — Probe.** Deliverable: `cargo run --bin switch-probe -- <corpus>` that runs G1.2 against the real spell checker. The corpus has four parts: common English words typed right, common Russian words typed right, the Russian ones typed on the U.S. layout, the English ones typed on the Russian layout; plus a hand-made list of hard cases (short words, abbreviations, names, code identifiers, mixed RU/EN slang). Word lists come from openly licensed frequency lists; if a licence does not allow committing them, they stay in a git-ignored folder like `evals/.out` and a script fetches them.
+
+**Exit guardrails — Phase G1 → G2**
+
+| Guardrail | Criteria (pass/fail) | Status | Actual outcome |
+|-----------|----------------------|--------|----------------|
+| No wrong switches | Top 5,000 English and top 5,000 Russian words typed in the right layout: at most 10 in each would be switched | 🔲 | |
+| Catches | The same words typed in the wrong layout, 3+ letters: at least 95% would be switched | 🔲 | |
+| Fast enough for the tap | One decision (two spell checks) p99 ≤ 5 ms, called from a non-main thread | 🔲 | |
+| Hard cases read | Roman has read the false switches and misses on the hard-case list and accepts them | 🔲 | |
+
+If the spell checker fails on speed or threading, the fallback is bundled word lists compiled into an `fst` automaton, the same shape as Caramba's dictionary. That is a decision row, not a silent swap.
+
+#### Phase G2 — A switcher Roman can run
+
+Everything needed to turn Caramba off on day one.
+
+| Step | Description | Status | Notes |
+|------|-------------|--------|-------|
+| G2.1 | `switcher/keys.rs`: key buffer, word boundaries, reset rules, modifier-tap gestures; pure, injected events and clock | 🔲 | |
+| G2.2 | `switcher/tap.rs`: active `CGEventTap` on its own run-loop thread; secure-input bypass; `catch_unwind` around the callback | 🔲 | |
+| G2.3 | `switcher/fix.rs`: switch layout with read-back and retry, Backspaces, replay keycodes at the session tap | 🔲 | |
+| G2.4 | Editable-field check through Accessibility, cached off the tap thread; Telegram probe | 🔲 | |
+| G2.5 | Watchdog: tap alive and enabled, re-create if not; state shown in the tray | 🔲 | |
+| G2.6 | Convert key for the last word and undo of the last auto-fix; exceptions in config | 🔲 | |
+| G2.7 | Config fields, tray off switch, journal file; README and config.example.jsonc | 🔲 | |
+
+**Steps (detail):**
+
+- **G2.1 — Keys.** Deliverable: a buffer of `(keycode, flags, layout)` since the last boundary. Cleared by: any key with ⌘ or ⌃, a mouse click, an app switch, arrows, Home/End/Page keys, Esc, Delete-forward, and a layout change mid-word (Caps Lock may switch layouts on this Mac: `TISRomanSwitchState = 1`). Backspace pops one key. A boundary is a key that is not a letter in either layout. *Claude's call, from the builder check:* the last finished word, its boundary key and its layout are kept until the next word starts or the same events clear them, so the convert key still reaches a miss noticed after the space (a miss is only visible then). And a fix also takes back a one-letter word typed in the same layout right before it, one space apart, when that letter is a word in the other language: "Z levf" → "Я думаю", not "Z думаю"; the 2-letter minimum would otherwise strand it. The gesture recogniser reads `flagsChanged` only: a tap is a modifier down and up with no other key between, within ~300 ms; a double is two taps within ~400 ms; left and right modifiers are told apart by keycode. Unit-tested like `doublecopy.rs`: no keyboard, no wall clock. A shortcut typed in an app (bug 1) is a test case here: ⌘K then letters, and single-letter app shortcuts outside a text field, never produce a fix.
+- **G2.2 — Tap.** Deliverable: `CGEventTapCreate(kCGHIDEventTap, head insert, default option)` for key down/up, flags changed and left mouse down, on a dedicated thread with its own `CFRunLoop`. The callback does the least possible: secure input on (`IsSecureEventInputEnabled`) → pass through untouched; otherwise feed `keys.rs`. Every callback body runs inside `catch_unwind`; a panic logs, clears the buffer and passes the event through. **No Accessibility call and no blocking I/O inside the callback**, ever: a slow callback stalls typing in every app, and macOS disables a tap that is too slow.
+- **G2.3 — Fix.** Deliverable: on a boundary that `decide` says to switch: hold the boundary key (return `NULL`), `TISSelectInputSource` the other layout, read it back and retry (≤ 5 times, 20 ms apart), post Backspaces for the word, replay its keycodes, then re-post the boundary key; all events from a private `CGEventSource`, posted at `kCGSessionEventTap`, so they never re-enter our HID-level tap. The fix runs synchronously in the callback, as Caramba's does: keys the user types meanwhile queue behind it and land in order. Budget ≤ 50 ms for a 10-letter word; delays are config values so a slow app can be given more. The double-⌘C detector is not involved: no ⌘C is sent.
+- **G2.4 — Editable field.** Deliverable: a cached `focus_is_text: Option<bool>`, refreshed on a worker thread on app activation, after each mouse click, and at most every 500 ms while keys arrive. Editable means the focused element's role is a text field, text area, combo box or search field, or it reports `AXEditable`/a settable `AXValue`. Unknown counts as not editable: a miss, never a wrong switch. Reuses `anchor.rs`'s focused-element lookup and its messaging timeout.
+  **Telegram** (`ru.keepcoder.Telegram`, native) is the hard case: in D1 it reported no focused element, and a 49-node tree walk found nothing focused, so this rule would leave the switcher dead in the app where Roman types the most Russian. Roman's call: test it and find something. Tries, in order: the system-wide element's `AXFocusedUIElement` (not the app's); setting `AXManualAccessibility` / `AXEnhancedUserInterface` for Telegram at activation, as Epic D does for Electron and Chromium; a deeper walk for a text area with a selected-text range. If none works, Telegram goes to `trust`: there only the ⌘/⌃ reset guards against bug 1, which Telegram's lack of single-letter shortcuts makes a small risk. What worked is recorded in this step's notes.
+- **G2.5 — Watchdog.** Deliverable: every 2 s, `CGEventTapIsEnabled`; on `kCGEventTapDisabledByTimeout` or `…ByUserInput` the callback re-enables at once; if re-enabling fails or the tap is gone, tear down and create a new one; Accessibility revoked → state "no permission" and retry every 5 s. Also re-created after wake from sleep and screen unlock. The tray shows the state and its reason (bug 2: never quiet without saying why).
+- **G2.6 — Convert and undo.** Deliverable: the configured gesture converts the word being typed, or if there is none the last finished word with its boundary key retyped after it (Backspaces + replay in the other layout + switch the layout); with neither it converts the selection (G3.1 brings that; until then it does nothing). Pressed within ~5 s of an auto-fix and before any other key, it reverts that fix exactly, and adds the word to `switcher-exceptions.txt` next to config.json, one word per line, hot-reloaded. Not into config.json itself: that file is strict JSON written once at creation and edited by hand from then on, and rewriting it from code would reorder or drop what Roman wrote. The exceptions are the union of that file and `switcher_exceptions`. The journal records the undo.
+- **G2.7 — Config and tray.** Deliverable: on/off is a tray item, not a config field, saved in `state.json` next to config.json, which the app owns and nobody edits by hand. Default off: an active keyboard tap is not something a public app turns on unasked. *Claude's call:* config.json is never written by code (#62), and a tray toggle that forgot itself at every launch would look exactly like bug 2. Config fields: `switcher_key` (`"double_shift"` default; `"option"`, `"right_option"`, `"double_option"`, `"right_command"`), `switcher_exceptions` (words), `switcher_apps` (bundle id → `auto` / `manual` / `off` / `trust`, over the built-in defaults), `switcher_delays` (layout switch, before retype). All hot-reload. The journal is `switcher.log` next to config.json, last 1,000 entries.
+
+**Exit guardrails — Phase G2 → G3**
+
+| Guardrail | Criteria (pass/fail) | Status | Actual outcome |
+|-----------|----------------------|--------|----------------|
+| Fixes in the apps Roman lives in | "ghbdtn " → "привет " and "руддщ " → "hello " in TextEdit, Safari, Chrome, VS Code, Slack, Telegram, Mimestream (compose) | 🔲 | |
+| Shortcuts never switch (bug 1) | Mimestream message list: `e` pressed 30 times, then `j`, `k`, `r`, `a`, `#` → 0 fixes, 0 layout changes. Gmail in Chrome, same keys → 0. In each app above, 20 ⌘/⌃ shortcuts followed by letters → no fix that spans the shortcut | 🔲 | |
+| Ghostty | Auto-fix never fires; the convert key converts the last word | 🔲 | |
+| Never quiet (bug 2) | Tap disabled by force, sleep/wake, lock/unlock, Accessibility off and on, secure input on and off → switching back within 5 s each time, no relaunch; the tray named the state meanwhile | 🔲 | |
+| Typing never stalls | 100 fixes while typing at full speed: no dropped or reordered keys; callback p99 < 2 ms on keys that are not word boundaries, and within G1's 5 ms on a boundary the detector leaves alone | 🔲 | |
+| Undo | Convert key right after a wrong auto-fix restores the original and lists the word in exceptions | 🔲 | |
+| Nothing else broke | ⌥⌘E, double ⌘C and Esc on the card behave as before with the switcher on | 🔲 | |
+
+#### Phase G3 — Selection, and the bugs Roman finds
+
+| Step | Description | Status | Notes |
+|------|-------------|--------|-------|
+| G3.1 | Convert key on a selection: copy, convert, paste, restore the pasteboard | 🔲 | |
+| G3.2 | Per-app delays and quirks from the journal | 🔲 | |
+| G3.3 | Bugs from daily use: one row each, as Roman reports them | 🔲 | |
+
+- **G3.1 — Selection.** Deliverable: `capture.rs` copies the selection (same snapshot and change-count discipline), each character is mapped to the other layout through the G1.1 renderer's inverse, the result goes on the pasteboard, ⌘V is sent by raw keycode (decision #27), and the original pasteboard comes back once the paste has landed. This is redpen's first paste path; it exists only here (#58). The layout switches to the converted text's language.
+- **G3.2 — App quirks.** Deliverable: a table keyed by bundle id → {delays, Backspace variant, off}, filled from journal evidence, not guessed. Caramba needed exactly this (remote-tuned delays, a Control+Backspace variant, a space-then-delete variant).
+- **G3.3 — Daily bugs.** Each report from Roman becomes a row here with the journal lines that show it, then a test in `keys.rs` or `detect.rs` where it can be expressed as one.
+
+**Exit guardrails — Phase G3 → Epic G done**
+
+| Guardrail | Criteria (pass/fail) | Status | Actual outcome |
+|-----------|----------------------|--------|----------------|
+| Selection | A selected word or sentence converts in TextEdit, Safari, Slack, VS Code; the pasteboard is back as it was | 🔲 | |
+| Dogfood | Seven days with Caramba uninstalled; wrong auto-fixes ≤ 1 a day by the journal; Roman's verdict here | 🔲 | |
+
+---
+
 ## 5. Risk register
 
 | Risk | Likelihood | Impact | Mitigation |
@@ -532,6 +652,11 @@ Asked for by Roman on 2026-12-20: nothing could be taken away from the card, so 
 | Apple ships a "teach me" / learner mode in Writing Tools | Low | High | Personal tool, not a business — impact is motivational, not financial. Journal + own-prompt control remain out of Apple's scope; re-evaluate at each WWDC |
 | Double ⌘C misfires or interferes with ordinary copy | Low | Med | Passive monitor never consumes ⌘C; suppressed during ⌥⌘E capture; F1 guardrails count false triggers |
 | Ru→en translation becomes a ghostwriter and erodes the critique habit | Med | Med | Separate mode; the critique card stays `user-select: none` (the translation card selects since #54, so the guard is now the habit, not the UI); Roman's dogfood verdict (F2) |
+| A slow or panicking tap callback stalls typing in every app | Med | High | Nothing slow in the callback (no AX, no I/O); `catch_unwind`; p99 guardrail in G2; macOS disables a slow tap, and the watchdog brings it back |
+| The detector switches correct words, and Roman stops trusting it | Med | High | G1 gate on real word lists before G2; conservative rule (both spellings must agree, boundary only); undo + exception on one key; journal |
+| `NSSpellChecker` is too slow or not usable off the main thread | Med | Med | Measured in G1; fallback is bundled open word lists in an `fst`, by decision row |
+| Backspace-and-retype misbehaves in some apps (terminals, Electron, inline completion) | High | Med | Configurable delays; per-app quirk table filled from the journal (G3.2) |
+| Every keystroke passes through redpen | Low | High | Buffer in memory only, cleared at each boundary; journal holds corrected words only, locally; nothing leaves the machine |
 | The fast model tier rejects `effort` or adaptive thinking | Med | Low | Gate per model like `fallbacks` (#24); checked against the live API in F1.3 |
 | Double ⌘C is blind wherever secure input is on (Terminal's Secure Keyboard Entry, password fields). **A running Terminal with Secure Keyboard Entry holds it from the background too, blinding double ⌘C in every app** | High for Terminal users | Med | macOS hides keystrokes from global monitors there; no observing API can see them. Documented limitation, same as capture under secure input |
 
@@ -597,6 +722,14 @@ Asked for by Roman on 2026-12-20: nothing could be taken away from the card, so 
 | 54 | 2026-12-20 | The translation card selects and copies: a Copy button for the translation alone, and ⌘C on a selection in the card. Reverses the `user-select: none` half of the ghostwriter mitigation, for translation only | Roman couldn't take anything away from the card and asked for both. The button leaves the notes out because they are for reading, not for pasting. The critique card stays unselectable: #1 and #18 still bind it. redpen now writes the pasteboard, but only on an explicit copy; there is still no paste path | Roman |
 | 55 | 2026-12-20 | ⌘C reaches the card by a hotkey grab held only while the card is up with a selection, like Esc (#36) | The panel is never key (B1), so selection alone was useless: ⌘C went to the app underneath, and a quick second press started a new translation. Making the panel key on click would undo B1. Holding the grab only while there is a selection keeps every other ⌘C the app's, and visibility and selection share one lock so a late selection report cannot leave ⌘C grabbed with no card | Claude |
 | 56 | 2026-12-21 | The webview gets a second tracking area, active always and owned by the webview, so `:hover` works in the card | WKWebView tracks the mouse only while its window is key unless legacy scrollbars are on (WebKit's `trackingAreaOptions()`, read in the source), and the panel is never key (B1), so no hover had ever fired. Feeding the webview the same mouse events from an always-on area is one call at conversion; forwarding the mouse from a global monitor to JS would have been a second hover system. Cursor shapes still don't change, since cursor updates need a key window | Claude |
+| 57 | 2026-12-21 | Epic G: a keyboard-layout switcher inside redpen, to replace Caramba Switcher. In scope: automatic switching and a configurable convert key for the last word or a selection. Out: lone-Shift layout switching, typo autocorrect, ё restoration, paste without formatting. Used daily from the first build, no shadow mode | Caramba has bugs Roman can't fix and reports went unanswered (a shortcut read as a mistyped word; going quiet until relaunched). He uses only the two features in scope, and wants bugs fixed as they appear rather than proven first in a silent mode | Roman |
+| 58 | 2026-12-21 | The switcher may replace text: a narrow exception to #1, for Epic G only | It re-enters keys the user just typed in the wrong layout, as the same keys, and never changes wording; G3.1 adds a paste for converting a selection. The critique and the translation keep #1 and #18 unchanged. Raised with Roman before he picked the approach | Roman |
+| 59 | 2026-12-21 | The switcher is an active `CGEventTap` inside redpen, not a helper process or an input method | Roman chose it from the three. A helper would need its own Accessibility grant, which ad-hoc updates reset; an input method would replace his U.S./Russian layouts in the menu, needs a separate Swift bundle and is several times the work. Inside redpen it shares the grant and the stack; the cost is that a bad callback stalls typing, which G2's rules and guardrails are about | Roman |
+| 60 | 2026-12-21 | Caramba's downloaded rules file is not decrypted or used | Roman asked whether it could be. It is signed and apparently encrypted: decrypting it means getting around a protection measure on the vendor's core asset, which anti-circumvention law covers even for personal use, and this repo is public. It would also break whenever they change the key or format | Claude |
+| 61 | 2026-12-21 | Detector v1: macOS `NSSpellChecker` both ways, fix only at a word boundary | No dictionaries to ship or license. Checked on Roman's Mac: `en` and `ru` are present and tell "ghbdtn"/"привет" and "git"/"пше" apart. Boundary-only because daily use starts on day one, and a miss costs one key press while a wrong switch costs trust. G1 measures it before G2 builds on it | Claude |
+| 62 | 2026-12-21 | The convert key right after an auto-fix undoes it and adds the word to the exceptions without asking; learned exceptions go to their own file, not config.json | Caramba asks in a popup; a prompt mid-typing is friction, and a wrong entry is one line to delete. config.json is hand-edited strict JSON and is not rewritten by code | Claude |
+| 63 | 2026-12-21 | Act only when the focused element is an editable text field; any ⌘/⌃ chord clears the buffer; a watchdog keeps the tap alive and the tray names any quiet state | Bug 1 comes from reading keys with no idea where they go: Caramba never asks Accessibility. Bug 2 is a switcher that goes quiet and stays quiet. The AX check is cached off the tap thread so the callback never waits on another app | Claude |
+| 64 | 2026-12-21 | Bug 1 is Mimestream's single-letter Gmail shortcuts (`e` again and again); Telegram's missing focus is to be solved by trying, with `trust` as the fallback; Ghostty gets the convert key only | Roman's answers to the builder check. The Mimestream case is what the text-field check (#63) exists for, and a repeated-letter filter backs it up inside text fields. Telegram matters most for Russian typing, so a dead switcher there is not acceptable without a try. In Ghostty, manual-only is enough for him | Roman |
 
 ---
 
