@@ -183,3 +183,10 @@ Fill this in before advancing to Phase A2, and copy the verdict into the
 - Blocking problems found: **none**
 
 Guardrail A1 → A2 is green. Recorded in `SPEC.md`.
+
+## Layout switcher — Phase G2
+
+The checks are the G2 exit guardrails in `SPEC.md` (Epic G). Turn on **Layout Switcher** in
+the menu bar first. The run log (`tauri dev` output) prints one `focus in <bundle id>` line per
+app, which is what the Telegram probe needs, and any `layout disagreement` lines; every fix,
+convert and undo is in `~/Library/Application Support/redpen/switcher.log`.

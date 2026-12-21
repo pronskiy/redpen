@@ -55,6 +55,13 @@ gives you a button that opens the right settings pane.
 | <kbd>⌘C</kbd> <kbd>⌘C</kbd> | translate whatever is selected: English into Russian, anything else into English |
 | <kbd>⌘C</kbd> in the card | copy what you selected in a translation; **Copy** under it takes the whole translation without the notes |
 | <kbd>Esc</kbd> | dismiss the card and abort the request — that press doesn't reach the app you're in |
+| <kbd>⇧</kbd> <kbd>⇧</kbd> | with **Layout Switcher** on: flip the word you're typing (or the last one) to the other layout; right after an auto-fix, take it back |
+
+**Layout Switcher** (menu bar, off by default) fixes a word typed in the wrong keyboard
+layout when you finish it: `ghbdtn ` becomes `привет `. It needs one Latin and one Cyrillic
+layout enabled, works only in text fields, and leaves shortcuts alone. Every fix is logged
+to `switcher.log` next to config.json; the convert key and per-app modes are in
+`config.example.jsonc`.
 
 The card never takes keyboard focus, so your cursor stays exactly where it was — you can
 read the note and keep typing in the app you were already in.

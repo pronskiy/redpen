@@ -232,6 +232,10 @@ impl Keys {
         }
     }
 
+    pub fn gesture(&self) -> Gesture {
+        self.gesture
+    }
+
     pub fn set_gesture(&mut self, gesture: Gesture) {
         self.gesture = gesture;
         self.down = None;
@@ -414,10 +418,14 @@ impl Keys {
     }
 
     /// The caller fixed the word `Action::Word` just reported: it now reads in the other
-    /// layout, and the convert key can take the fix back for a while.
-    pub fn fixed(&mut self, at: Instant) {
+    /// layout, and the convert key can take the fix back for a while. `with_carry` says
+    /// whether the letter before went along; if not, it is no longer part of the word.
+    pub fn fixed(&mut self, at: Instant, with_carry: bool) {
         if let Some(last) = &mut self.last {
             last.layout = last.layout.other();
+            if !with_carry {
+                last.carry = None;
+            }
         }
         self.fixed_at = Some(at);
     }
@@ -765,7 +773,7 @@ mod tests {
     fn convert_right_after_a_fix_is_an_undo() {
         let mut r = Run::new();
         r.type_in("ghbdtn ", LAT);
-        r.keys.fixed(r.t);
+        r.keys.fixed(r.t, false);
         match r.double_shift() {
             Action::Convert(Target::Last { typed, undo }) => {
                 assert!(undo);
@@ -779,13 +787,13 @@ mod tests {
     fn no_undo_after_a_while_or_after_another_key() {
         let mut r = Run::new();
         r.type_in("ghbdtn ", LAT);
-        r.keys.fixed(r.t);
+        r.keys.fixed(r.t, false);
         r.wait(6000);
         assert!(matches!(r.double_shift(), Action::Convert(Target::Last { undo: false, .. })));
 
         let mut r = Run::new();
         r.type_in("ghbdtn ", LAT);
-        r.keys.fixed(r.t);
+        r.keys.fixed(r.t, false);
         r.type_in(" ", CYR);
         assert!(matches!(r.double_shift(), Action::Convert(Target::Last { undo: false, .. })));
     }

@@ -17,6 +17,7 @@
 | 2026-12-21 | F3.4: Copy becomes an icon with hover; decision #56 | Roman |
 | 2026-12-21 | Added Epic G (keyboard-layout switcher); decisions #57–#64; §1–§3, risks and current focus updated | Roman |
 | 2026-12-21 | G1.1–G1.3 done: layouts, rule, probe; three G1 guardrails passed, hard cases wait for Roman; decision #65 | Roman |
+| 2026-12-21 | G1 gate passed (Roman read the lists); G2.1–G2.7 built, waiting for hand checks; decisions #66–#67 | Roman |
 
 ### Status legend
 
@@ -24,7 +25,7 @@
 
 ### Current focus
 
-**Now on: Epic G — G2.2, the tap.** G2.1 (the key buffer) is done. G1 passed all four guardrails (false switches 7 EN / 2 RU of 5,000, catches 98.9% / 99.1%, p99 0.32 ms off the main thread; Roman accepted the lists), so G2 builds on the macOS spell checker.
+**Now on: Epic G — the G2 guardrails, by hand.** G2.1–G2.7 are built and unit-tested (140 tests), but nothing has run in the keystroke path yet. Roman turns on "Layout Switcher" in the tray, types, and reports; the Telegram focus probe (G2.4) comes from the same log. G1 passed all four guardrails (false switches 7 EN / 2 RU of 5,000, catches 98.9% / 99.1%, p99 0.32 ms off the main thread; Roman accepted the lists), so G2 builds on the macOS spell checker.
 
 **Before that: Epic D — built; its remaining guardrails need Roman (by eye, two displays, a day with the switches on).** Epic F: its dogfood week, and the F3 guardrails (select and copy from the card) checked in the app, both Roman. The MVP validation items
 below still need Roman and don't block it.
@@ -589,12 +590,12 @@ Everything needed to turn Caramba off on day one.
 | Step | Description | Status | Notes |
 |------|-------------|--------|-------|
 | G2.1 | `switcher/keys.rs`: key buffer, word boundaries, reset rules, modifier-tap gestures; pure, injected events and clock | ✅ | 26 tests. Which keys are letters comes from the layout pair (the comma key is "б", so "ghbdtn," is one word). *Claude's calls:* ⌥ chords clear like ⌘/⌃ (they type special characters, not letters); Return, Enter and Tab end a word but keep nothing for the convert key, since they may send it; Backspace after the space reopens the last word; a word past 32 keys is a token and ignored; extra boundaries after a word ("ghbdtn! ") stay with it, up to four; left and right of a modifier make one double (left Shift then right Shift counts) |
-| G2.2 | `switcher/tap.rs`: active `CGEventTap` on its own run-loop thread; secure-input bypass; `catch_unwind` around the callback | 🔲 | |
-| G2.3 | `switcher/fix.rs`: switch layout with read-back and retry, Backspaces, replay keycodes at the session tap | 🔲 | |
-| G2.4 | Editable-field check through Accessibility, cached off the tap thread; Telegram probe | 🔲 | |
-| G2.5 | Watchdog: tap alive and enabled, re-create if not; state shown in the tray | 🔲 | |
-| G2.6 | Convert key for the last word and undo of the last auto-fix; exceptions in config | 🔲 | |
-| G2.7 | Config fields, tray off switch, journal file; README and config.example.jsonc | 🔲 | |
+| G2.2 | `switcher/run.rs`: active `CGEventTap` on its own run-loop thread; secure-input bypass; `catch_unwind` around the callback | ✅ | Built, not yet run by hand. HID-level tap for key down, flags changed and left/right mouse down, on `redpen-switcher-tap`. Decided here (#66): the tap stays off the main thread and only the layout switch hops to main, waiting ≤ 250 ms. The layout a key was typed in comes from a main-thread cache of the current layout, cross-checked against the character the event carries; on disagreement the key is untracked, and the first five disagreements are logged. No secure-input call in the callback: macOS hides keys from every tap then anyway, and the watchdog reports it |
+| G2.3 | `switcher/engine.rs` + `run.rs`: switch layout with read-back and retry, Backspaces, replay keycodes at the session tap | ✅ | The plan is pure and tested (`engine.rs`, 10 tests); `run.rs` carries it out. Each replayed key carries its character, set from the target layout, so an app types the right letter even if the switch hasn't reached it. Events are stamped so the tap never acts on its own |
+| G2.4 | Editable-field check through Accessibility, cached off the tap thread; Telegram probe | 🔄 | `focus.rs` on its own thread: asked on app switch, 80 ms after a click, and at most every 500 ms while keys arrive. Text means role or subrole AXTextField, AXTextArea, AXComboBox, AXSearchField, or an `AXEditableAncestor` (web). A settable `AXValue` was left out: sliders and checkboxes have one, and a wrong yes is bug 1. **Telegram probe still to do with Roman**: the log prints one line per app with what focus answered; Telegram is `trust` by default until then |
+| G2.5 | Watchdog: tap alive and enabled, re-create if not; state shown in the tray | ✅ | Built, not yet run by hand. Every 2 s: port invalid → new tap; disabled → enabled; Accessibility gone → tap stopped and "needs Accessibility" in the tray, retried; secure input → "paused in a password field". The callback re-enables at once on a timeout or user-input disable. Wake and unlock rely on the 2 s check rather than their own notifications |
+| G2.6 | Convert key for the last word and undo of the last auto-fix; exceptions in config | ✅ | Built, not yet run by hand. Convert takes the current word without the letter before it; the last word with its boundaries and the letter when it becomes a one-letter word there; an undo takes back exactly what the fix did and appends the restored word to `switcher-exceptions.txt` |
+| G2.7 | Config fields, tray off switch, journal file; README and config.example.jsonc | ✅ | Tray item "Layout Switcher" (check mark; its text names any quiet state); `state.json`; `switcher_key`, `switcher_exceptions`, `switcher_apps`, `switcher_delays` (each capped at 200 ms), hot-reloaded. `switcher.log`: UTC time, bundle id, fix/convert/undo, before, after; trimmed to 1,000 lines. File writes happen on a chores thread, never in the callback |
 
 **Steps (detail):**
 
@@ -732,6 +733,8 @@ Everything needed to turn Caramba off on day one.
 | 63 | 2026-12-21 | Act only when the focused element is an editable text field; any ⌘/⌃ chord clears the buffer; a watchdog keeps the tap alive and the tray names any quiet state | Bug 1 comes from reading keys with no idea where they go: Caramba never asks Accessibility. Bug 2 is a switcher that goes quiet and stays quiet. The AX check is cached off the tap thread so the callback never waits on another app | Claude |
 | 64 | 2026-12-21 | Bug 1 is Mimestream's single-letter Gmail shortcuts (`e` again and again); Telegram's missing focus is to be solved by trying, with `trust` as the fallback; Ghostty gets the convert key only | Roman's answers to the builder check. The Mimestream case is what the text-field check (#63) exists for, and a repeated-letter filter backs it up inside text fields. Telegram matters most for Russian typing, so a dead switcher there is not acceptable without a try. In Ghostty, manual-only is enough for him | Roman |
 | 65 | 2026-12-21 | Detector: the other reading also counts as a word with a capital first letter (3+ letters, other reading only), and a reading with no vowel is never a word | The G1.3 probe: the checker rejects lowercase names, which were most misses (English catches 93.6% → 98.9%), and it accepts consonant runs like "vdl" and "cd", which made lowercase "мвд" and "св" switch (Russian false switches 9 → 2). Not on the typed reading, and not for two letters: the checkers accept any capitalised pair and odd triples like "Еру", which would keep "the" typed on the Russian layout | Claude |
+| 66 | 2026-12-21 | The tap runs on its own thread; only the layout switch hops to the main thread, and the callback waits for it at most 250 ms | Text Input Sources abort off the main thread (G1.1), so something has to hop. Putting the whole tap on the main run loop would stall typing in every app whenever redpen's main thread is busy; this way only a fix can wait on it, and a late switch is cancelled rather than applied after the fix was given up | Claude |
+| 67 | 2026-12-21 | The layout of a key is the main thread's record of the current layout, cross-checked against the event's character; a disagreement untracks the key | The record lags a Caps Lock switch by a notification; the event's character at HID level is untested. Acting on either alone could read a correct Russian word as typed in Latin and "fix" it. Disagreements are logged, so the first day of use says which one to trust | Claude |
 
 ---
 

@@ -62,5 +62,27 @@
   "translate_prompt_path": "",
 
   // Where "Check for Updates…" looks. Empty switches update checks off.
-  "update_endpoint": "https://github.com/pronskiy/redpen/releases/latest/download/latest.json"
+  "update_endpoint": "https://github.com/pronskiy/redpen/releases/latest/download/latest.json",
+
+  // Layout switcher. Turn it on from the menu bar ("Layout Switcher"); that choice is kept in
+  // state.json, not here. It fixes a word typed in the wrong layout (ghbdtn → привет) when
+  // you finish it, and only in text fields.
+  //
+  // The convert key flips the word you are typing, or the last one; pressed right after an
+  // auto-fix it takes the fix back and remembers the word in switcher-exceptions.txt, next
+  // to this file. One of "double_shift" (default), "option", "right_option",
+  // "double_option", "right_command": a tap of the key on its own, no other key between.
+  "switcher_key": "double_shift",
+
+  // Words never changed, in either layout. switcher-exceptions.txt adds to these.
+  "switcher_exceptions": [],
+
+  // Per app, by bundle id: "auto" fixes in text fields, "manual" only answers the convert
+  // key, "off" does nothing, "trust" fixes without asking whether a text field has focus
+  // (for apps that don't say). Built in: Ghostty is manual, Telegram is trust.
+  "switcher_apps": {},
+
+  // Milliseconds, for an app that drops keys during a fix: after the layout switch, and
+  // before the word is typed again. Typing waits for both, so they start at zero.
+  "switcher_delays": { "switch_ms": 0, "retype_ms": 0 }
 }

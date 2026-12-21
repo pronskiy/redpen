@@ -134,7 +134,7 @@ pub const WORD_KEYS: [u16; 36] = [
 ];
 
 #[cfg(target_os = "macos")]
-pub use mac::{enabled_pair, Layout, Pair};
+pub use mac::{current_id, enabled_pair, select, Layout, Pair};
 
 #[cfg(target_os = "macos")]
 mod mac {
@@ -161,6 +161,8 @@ mod mac {
     extern "C" {
         fn TISCreateInputSourceList(properties: CFTypeRef, include_all_installed: u8) -> CFTypeRef;
         fn TISGetInputSourceProperty(source: CFTypeRef, key: CFTypeRef) -> CFTypeRef;
+        fn TISCopyCurrentKeyboardInputSource() -> CFTypeRef;
+        fn TISSelectInputSource(source: CFTypeRef) -> i32;
         fn LMGetKbdType() -> u8;
         fn UCKeyTranslate(
             layout: *const u8,
@@ -274,6 +276,102 @@ mod mac {
     pub struct Pair {
         pub latin: Layout,
         pub cyrillic: Layout,
+        /// (keycode, shift) of every key that types a letter in either layout, or the hyphen
+        /// ("кто-то"). Worked out once: the tap asks for every key.
+        letters: std::collections::HashSet<(u16, bool)>,
+    }
+
+    impl Pair {
+        pub fn new(latin: Layout, cyrillic: Layout) -> Self {
+            let mut letters = std::collections::HashSet::new();
+            for code in 0..128u16 {
+                for shift in [false, true] {
+                    let key = Key { code, shift, caps: false };
+                    let letter = |l: &Layout| l.char_of(key).is_some_and(|c| c.is_alphabetic() || (c == '-' && !shift));
+                    if letter(&latin) || letter(&cyrillic) {
+                        letters.insert((code, shift));
+                    }
+                }
+            }
+            Self { latin, cyrillic, letters }
+        }
+
+        pub fn layout(&self, script: Script) -> Option<&Layout> {
+            match script {
+                Script::Latin => Some(&self.latin),
+                Script::Cyrillic => Some(&self.cyrillic),
+                Script::Other => None,
+            }
+        }
+
+        pub fn script_of_id(&self, id: &str) -> Script {
+            if id == self.latin.id {
+                Script::Latin
+            } else if id == self.cyrillic.id {
+                Script::Cyrillic
+            } else {
+                Script::Other
+            }
+        }
+
+        /// Which layout typed `c` with this key, judged from the character an event carries.
+        pub fn script_of_char(&self, key: Key, c: char) -> Script {
+            if self.latin.char_of(key) == Some(c) {
+                Script::Latin
+            } else if self.cyrillic.char_of(key) == Some(c) {
+                Script::Cyrillic
+            } else {
+                Script::Other
+            }
+        }
+    }
+
+    impl crate::switcher::keys::Letters for Pair {
+        fn is_letter(&self, key: Key) -> bool {
+            self.letters.contains(&(key.code, key.shift))
+        }
+    }
+
+    impl crate::switcher::engine::Render for Pair {
+        fn render(&self, script: Script, keys: &[Key]) -> String {
+            self.layout(script).map(|l| l.render(keys)).unwrap_or_default()
+        }
+    }
+
+    /// The id of the keyboard layout in use. Main thread only: Text Input Sources abort the
+    /// process anywhere else.
+    pub fn current_id() -> Option<String> {
+        unsafe {
+            let source = TISCopyCurrentKeyboardInputSource();
+            if source.is_null() {
+                return None;
+            }
+            let id = TISGetInputSourceProperty(source, kTISPropertyInputSourceID);
+            let out = (!id.is_null()).then(|| cf_string(id));
+            CFRelease(source);
+            out
+        }
+    }
+
+    /// Switch to an enabled layout by id. Main thread only.
+    pub fn select(id: &str) -> bool {
+        unsafe {
+            let list = TISCreateInputSourceList(std::ptr::null(), 0);
+            if list.is_null() {
+                return false;
+            }
+            let mut ok = false;
+            for i in 0..CFArrayGetCount(list) {
+                let source = CFArrayGetValueAtIndex(list, i);
+                let sid = TISGetInputSourceProperty(source, kTISPropertyInputSourceID);
+                if !sid.is_null() && cf_string(sid) == id {
+                    ok = TISSelectInputSource(source) == 0;
+                    break;
+                }
+            }
+            CFRelease(list);
+            ok
+        }
     }
 
     /// The enabled Latin and Cyrillic layouts. Input methods that are not keyboard layouts
@@ -291,7 +389,7 @@ mod mac {
             })
             .collect();
         let ((_, latin), (_, cyrillic)) = choose(layouts)?;
-        Ok(Pair { latin, cyrillic })
+        Ok(Pair::new(latin, cyrillic))
     }
 
     /// Keyboard layouts as (id, `uchr` data): the enabled ones, or every installed one.

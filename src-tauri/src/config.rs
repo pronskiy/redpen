@@ -8,7 +8,7 @@
 //! app, so a fresh install works without a repo checkout (decision #53).
 
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 
@@ -35,6 +35,7 @@ fn default_correction_style() -> String { "pen".into() }
 /// sample right with the first token in 0.5–1.1 s (decision #44, reverses part of #42).
 fn default_translate_model() -> String { "claude-sonnet-5".into() }
 fn default_translate_effort() -> String { "low".into() }
+fn default_switcher_key() -> String { "double_shift".into() }
 
 /// Compiled in, so the critique works on a fresh install (decision #53).
 /// `system_prompt_path` overrides it.
@@ -72,6 +73,32 @@ pub struct Config {
     /// Empty means the bundled prompt.
     #[serde(default)]
     pub translate_prompt_path: String,
+    /// The layout switcher's convert key (Epic G): `double_shift`, `option`, `right_option`,
+    /// `double_option` or `right_command`.
+    #[serde(default = "default_switcher_key")]
+    pub switcher_key: String,
+    /// Words the switcher never changes, in either layout. Undoing a fix adds to
+    /// `switcher-exceptions.txt` next to this file instead: config.json is never written by
+    /// code (decision #62).
+    #[serde(default)]
+    pub switcher_exceptions: Vec<String>,
+    /// Bundle id → `auto`, `manual`, `off` or `trust`, over the built-in defaults.
+    #[serde(default)]
+    pub switcher_apps: BTreeMap<String, String>,
+    #[serde(default)]
+    pub switcher_delays: SwitcherDelays,
+}
+
+/// Pauses in a fix, for an app that needs them. Every millisecond here is a millisecond of
+/// typing held up, so both start at zero.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SwitcherDelays {
+    /// After the layout switch, before the first Backspace.
+    #[serde(default)]
+    pub switch_ms: u64,
+    /// After the Backspaces, before the word is typed again.
+    #[serde(default)]
+    pub retype_ms: u64,
 }
 
 impl Default for Config {
@@ -89,6 +116,10 @@ impl Default for Config {
             translate_model: default_translate_model(),
             translate_effort: default_translate_effort(),
             translate_prompt_path: String::new(),
+            switcher_key: default_switcher_key(),
+            switcher_exceptions: Vec::new(),
+            switcher_apps: BTreeMap::new(),
+            switcher_delays: SwitcherDelays::default(),
         }
     }
 }

@@ -10,7 +10,7 @@ mod update;
 
 use config::{Config, ConfigStore};
 use llm::InFlight;
-use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
+use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
 use tauri::Emitter;
 use tauri::tray::TrayIconBuilder;
 use tauri::Manager;
@@ -148,7 +148,26 @@ pub fn run() {
                 MenuItem::with_id(app, "check_updates", "Check for Updates…", true, None::<&str>)?;
             let quit = MenuItem::with_id(app, "quit", "Quit redpen", true, None::<&str>)?;
             let sep = PredefinedMenuItem::separator(app)?;
-            let menu = Menu::with_items(app, &[&open_config, &check_updates, &sep, &quit])?;
+            // Epic G: on/off lives in state.json, not config.json (decision #62), and starts off.
+            let switcher_dir = switcher::dir();
+            let switcher_on = switcher::load_enabled(&switcher_dir);
+            let switcher_item =
+                CheckMenuItem::with_id(app, "switcher", "Layout Switcher", true, switcher_on, None::<&str>)?;
+            let sep2 = PredefinedMenuItem::separator(app)?;
+            let menu =
+                Menu::with_items(app, &[&switcher_item, &sep2, &open_config, &check_updates, &sep, &quit])?;
+            #[cfg(target_os = "macos")]
+            {
+                let item = switcher_item.clone();
+                switcher::run::init(switcher_dir.clone(), switcher::Settings::from_config(&cfg), move |status| {
+                    let _ = item.set_text(status.label());
+                    let _ = item.set_checked(*status != switcher::run::Status::Off);
+                });
+                if switcher_on {
+                    switcher::run::set_enabled(true);
+                }
+            }
+            let toggle_item = switcher_item.clone();
 
             // C1.5 — the menu bar needs a *template* image: pure black plus alpha, which macOS
             // recolours for the light and dark bar. The bundle icon cannot be reused here (it did
@@ -161,8 +180,15 @@ pub fn run() {
                 .tooltip("redpen")
                 .menu(&menu)
                 .show_menu_on_left_click(true)
-                .on_menu_event(|app, event| match event.id.as_ref() {
+                .on_menu_event(move |app, event| match event.id.as_ref() {
                     "quit" => app.exit(0),
+                    "switcher" => {
+                        let on = !switcher::load_enabled(&switcher::dir());
+                        switcher::save_enabled(&switcher::dir(), on);
+                        let _ = toggle_item.set_checked(on);
+                        #[cfg(target_os = "macos")]
+                        switcher::run::set_enabled(on);
+                    }
                     "check_updates" => update::check_from_tray(app),
                     "open_config" => {
                         let path = Config::path();
@@ -293,6 +319,15 @@ pub fn run() {
                         },
                         Err(err) => eprintln!("[redpen] hotkey {:?} is not parseable ({err})", new.config.hotkey),
                     }
+                }
+                if old.config.switcher_key != new.config.switcher_key
+                    || old.config.switcher_exceptions != new.config.switcher_exceptions
+                    || old.config.switcher_apps != new.config.switcher_apps
+                    || old.config.switcher_delays != new.config.switcher_delays
+                {
+                    println!("[redpen] switcher settings reloaded");
+                    #[cfg(target_os = "macos")]
+                    switcher::run::update(switcher::Settings::from_config(&new.config));
                 }
                 if old.config.model != new.config.model {
                     println!("[redpen] model: {} -> {}", old.config.model, new.config.model);
