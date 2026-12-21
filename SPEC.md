@@ -612,8 +612,8 @@ Everything needed to turn Caramba off on day one.
 
 | Guardrail | Criteria (pass/fail) | Status | Actual outcome |
 |-----------|----------------------|--------|----------------|
-| Fixes in the apps Roman lives in | "ghbdtn " → "привет " and "руддщ " → "hello " in TextEdit, Safari, Chrome, VS Code, Slack, Telegram, Mimestream (compose) | 🔲 | |
-| Shortcuts never switch (bug 1) | Mimestream message list: `e` pressed 30 times, then `j`, `k`, `r`, `a`, `#` → 0 fixes, 0 layout changes. Gmail in Chrome, same keys → 0. In each app above, 20 ⌘/⌃ shortcuts followed by letters → no fix that spans the shortcut | 🔲 | |
+| Fixes in the apps Roman lives in | "ghbdtn " → "привет " and "руддщ " → "hello " in TextEdit, Safari, Chrome, VS Code, Slack, Telegram, Mimestream (compose) | 🔄 | Mimestream: Roman, 2026-12-22, "Mimestream работает четко". The other apps not reported yet |
+| Shortcuts never switch (bug 1) | Mimestream message list: `e` pressed 30 times, then `j`, `k`, `r`, `a`, `#` → 0 fixes, 0 layout changes. Gmail in Chrome, same keys → 0. In each app above, 20 ⌘/⌃ shortcuts followed by letters → no fix that spans the shortcut | 🔄 | Mimestream passes (Roman, 2026-12-22, "Mimestream работает четко"). Gmail in Chrome and the 20-shortcut run not reported yet |
 | Ghostty | Auto-fix never fires; the convert key converts the last word | 🔲 | |
 | Never quiet (bug 2) | Tap disabled by force, sleep/wake, lock/unlock, Accessibility off and on, secure input on and off → switching back within 5 s each time, no relaunch; the tray named the state meanwhile | 🔲 | |
 | Typing never stalls | 100 fixes while typing at full speed: no dropped or reordered keys; callback p99 < 2 ms on keys that are not word boundaries, and within G1's 5 ms on a boundary the detector leaves alone | 🔲 | |
