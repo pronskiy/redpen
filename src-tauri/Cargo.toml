@@ -39,3 +39,8 @@ block2 = "0.6.2"
 window-vibrancy = "0.8.0"
 objc2-application-services = { version = "0.3", features = ["HIServices", "AXUIElement", "AXValue", "AXError", "AXAttributeConstants", "AXValueConstants", "libc"] }
 objc2-core-foundation = { version = "0.3", features = ["CFString", "CFArray", "CFNumber", "CFCGTypes"] }
+
+# Text Input Sources must be called on the main thread, so this test brings its own main.
+[[test]]
+name = "layouts"
+harness = false

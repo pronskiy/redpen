@@ -1,0 +1,66 @@
+# Hard cases for the switcher's detector probe (Epic G, G1.3). Hand-made, so committed.
+# lang	word	wrong	note
+# `wrong` is what should happen when the word is typed in the other layout: switch, keep or either.
+# Typed in its own layout, every word here must be kept: that is checked for all of them.
+ru	я	keep	one letter: carried back with the next word in G2, never alone
+ru	да	switch	two letters
+ru	нет	switch
+ru	ну	switch
+ru	вы	switch
+ru	он	switch
+ru	ок	either	slang, may not be in the dictionary
+ru	лол	either	slang
+ru	хз	either	slang
+ru	спс	either	slang
+ru	норм	either	slang
+ru	щас	either	colloquial
+ru	ёлка	switch	ё
+ru	всё	switch	ё
+ru	ещё	switch	ё
+ru	жизнь	switch	ж and ь on punctuation-free keys
+ru	объём	switch	ъ ё
+ru	хорошо	switch	х on [
+ru	съешь	switch	ъ on ]
+ru	юбка	switch	ю on .
+ru	эх	switch	э on '
+ru	бэкап	switch	б э on , '
+ru	кто-то	switch	hyphen
+ru	где-нибудь	switch	hyphen
+ru	Роман	switch	name
+ru	Москва	switch	name
+ru	Питер	either	colloquial name
+ru	ТАСС	keep	abbreviation
+en	is	switch	two letters
+en	it	switch
+en	to	switch
+en	on	switch
+en	go	switch
+en	me	switch
+en	a	keep	one letter
+en	I	keep	one letter
+en	API	keep	abbreviation
+en	URL	keep	abbreviation
+en	SQL	keep	abbreviation
+en	PR	keep	abbreviation
+en	JSON	keep	abbreviation
+en	git	either	tool
+en	npm	either	tool
+en	kubectl	either	tool
+en	github	either	brand, lowercase
+en	macOS	either	brand
+en	Slack	either	brand
+en	Ghostty	either	brand
+en	PhpStorm	either	brand, camel case
+en	Mimestream	either	brand
+en	don't	switch	apostrophe is э on the Russian layout
+en	it's	switch	apostrophe
+en	can't	switch	apostrophe
+en	getElementById	either	code
+en	eee	keep	Mimestream's archive shortcut pressed again and again (bug 1)
+en	jjjj	keep	repeated shortcut
+en	hello	switch
+en	thanks	switch
+en	meeting	switch
+en	tomorrow	switch
+en	deploy	switch
+en	refactor	either	jargon

@@ -5,6 +5,7 @@ mod config;
 mod doublecopy;
 mod llm;
 mod panel;
+pub mod switcher;
 mod update;
 
 use config::{Config, ConfigStore};
