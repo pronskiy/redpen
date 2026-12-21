@@ -5,6 +5,7 @@
 //! question with macOS's own spell checker. Nothing here touches the keystroke stream yet.
 
 pub mod detect;
+pub mod keys;
 pub mod layout;
 #[cfg(target_os = "macos")]
 pub mod spell;

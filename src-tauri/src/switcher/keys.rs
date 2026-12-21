@@ -1,0 +1,803 @@
+//! What was typed since the last word boundary, and the modifier taps that ask for a
+//! convert (G2.1).
+//!
+//! Pure, like `doublecopy.rs`: the tap (G2.2) feeds it events with their timestamps and the
+//! active layout, and acts on what comes back. No keyboard, no clock, no AppKit, so every
+//! reset rule and gesture is unit-tested without pressing anything.
+//!
+//! It stores keys, never characters: a fix replays the same keys in the other layout, and
+//! the text of a word in either layout comes from `layout.rs` when it is needed.
+
+use super::layout::{Key, Script};
+use std::time::{Duration, Instant};
+
+/// Which keys make letters, in either layout of the pair. On the Mac Russian layout the keys
+/// that are punctuation in U.S. (`[ ] ; ' , .` and more) are letters, so they are part of
+/// a word, not its end.
+pub trait Letters {
+    fn is_letter(&self, key: Key) -> bool;
+}
+
+// CGEventFlags bits, the same values NSEvent uses.
+pub const CAPS: u64 = 1 << 16;
+pub const SHIFT: u64 = 1 << 17;
+pub const CONTROL: u64 = 1 << 18;
+pub const OPTION: u64 = 1 << 19;
+pub const COMMAND: u64 = 1 << 20;
+
+// The device-dependent bits in the same flags, which tell left and right apart (IOKit's
+// NX_DEVICE*KEYMASK).
+const DEVICE_LEFT_CONTROL: u64 = 0x0001;
+const DEVICE_LEFT_SHIFT: u64 = 0x0002;
+const DEVICE_RIGHT_SHIFT: u64 = 0x0004;
+const DEVICE_LEFT_COMMAND: u64 = 0x0008;
+const DEVICE_RIGHT_COMMAND: u64 = 0x0010;
+const DEVICE_LEFT_OPTION: u64 = 0x0020;
+const DEVICE_RIGHT_OPTION: u64 = 0x0040;
+const DEVICE_RIGHT_CONTROL: u64 = 0x2000;
+
+// Keycodes (`kVK_*`).
+pub const SPACE: u16 = 49;
+pub const BACKSPACE: u16 = 51;
+const RETURN: u16 = 36;
+const KEYPAD_ENTER: u16 = 76;
+const TAB: u16 = 48;
+const LEFT_SHIFT: u16 = 56;
+const RIGHT_SHIFT: u16 = 60;
+const LEFT_OPTION: u16 = 58;
+const RIGHT_OPTION: u16 = 61;
+const LEFT_COMMAND: u16 = 55;
+const RIGHT_COMMAND: u16 = 54;
+const LEFT_CONTROL: u16 = 59;
+const RIGHT_CONTROL: u16 = 62;
+
+/// Keys that move the caret or leave the text: whatever was being typed is no longer next
+/// to the caret, so nothing before them can be fixed. Esc, forward delete, Help, the arrows,
+/// Home/End/Page keys and the F-keys.
+const MOVES: [u16; 30] = [
+    53, 117, 114, 123, 124, 125, 126, 115, 119, 116, 121, //
+    122, 120, 99, 118, 96, 97, 98, 100, 101, 109, 103, 111, 105, 107, 113, 106, 64, 79, 80,
+];
+
+/// A word longer than this is a token (a hash, a URL without slashes), not something
+/// mistyped in the wrong layout.
+pub const MAX_WORD: usize = 32;
+
+/// A modifier tap is a press and release with nothing else between, this quick.
+pub const TAP: Duration = Duration::from_millis(300);
+/// The second tap of a double has to finish this soon after the first.
+pub const DOUBLE: Duration = Duration::from_millis(400);
+/// The convert key undoes an auto-fix this soon after it, if nothing was typed between.
+pub const UNDO: Duration = Duration::from_secs(5);
+
+/// The convert key, `switcher_key` in config.json.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Gesture {
+    DoubleShift,
+    Option,
+    RightOption,
+    DoubleOption,
+    RightCommand,
+}
+
+impl Gesture {
+    pub fn parse(s: &str) -> Option<Self> {
+        Some(match s {
+            "double_shift" => Self::DoubleShift,
+            "option" => Self::Option,
+            "right_option" => Self::RightOption,
+            "double_option" => Self::DoubleOption,
+            "right_command" => Self::RightCommand,
+            _ => return None,
+        })
+    }
+
+    /// Whether a tap of this modifier key counts, and whether it takes two.
+    fn wants(self, code: u16) -> Option<bool> {
+        match (self, code) {
+            (Self::DoubleShift, LEFT_SHIFT | RIGHT_SHIFT) => Some(true),
+            (Self::Option, LEFT_OPTION | RIGHT_OPTION) => Some(false),
+            (Self::RightOption, RIGHT_OPTION) => Some(false),
+            (Self::DoubleOption, LEFT_OPTION | RIGHT_OPTION) => Some(true),
+            (Self::RightCommand, RIGHT_COMMAND) => Some(false),
+            _ => None,
+        }
+    }
+}
+
+/// The modifier a `flagsChanged` keycode belongs to, its side's device bit and the
+/// side-blind bit of the others.
+fn modifier(code: u16) -> Option<(u64, u64)> {
+    Some(match code {
+        LEFT_SHIFT => (DEVICE_LEFT_SHIFT, SHIFT),
+        RIGHT_SHIFT => (DEVICE_RIGHT_SHIFT, SHIFT),
+        LEFT_OPTION => (DEVICE_LEFT_OPTION, OPTION),
+        RIGHT_OPTION => (DEVICE_RIGHT_OPTION, OPTION),
+        LEFT_COMMAND => (DEVICE_LEFT_COMMAND, COMMAND),
+        RIGHT_COMMAND => (DEVICE_RIGHT_COMMAND, COMMAND),
+        LEFT_CONTROL => (DEVICE_LEFT_CONTROL, CONTROL),
+        RIGHT_CONTROL => (DEVICE_RIGHT_CONTROL, CONTROL),
+        _ => return None,
+    })
+}
+
+/// Same modifier, either side: double Shift may be left then right.
+fn kind(code: u16) -> u16 {
+    match code {
+        RIGHT_SHIFT => LEFT_SHIFT,
+        RIGHT_OPTION => LEFT_OPTION,
+        RIGHT_COMMAND => LEFT_COMMAND,
+        RIGHT_CONTROL => LEFT_CONTROL,
+        c => c,
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Event {
+    KeyDown { code: u16, flags: u64, layout: Script },
+    /// A modifier key went down or up; `flags` are the flags after the change.
+    FlagsChanged { code: u16, flags: u64 },
+    MouseDown,
+    /// Another app came to the front.
+    AppSwitched,
+}
+
+/// Keys a fix takes back and replays, in the order they were typed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Typed {
+    /// The layout they were typed in.
+    pub layout: Script,
+    /// A one-letter word and the space after it, typed just before `word` in the same
+    /// layout: "Z levf" → "Я думаю". Whether that letter is a word in the other language is
+    /// the caller's to check.
+    pub carry: Option<[Key; 2]>,
+    pub word: Vec<Key>,
+    /// The boundary key that ended the word, and any boundaries typed since.
+    pub trailing: Vec<Key>,
+}
+
+impl Typed {
+    /// Everything, carry first: what to delete and what to replay.
+    pub fn keys(&self) -> Vec<Key> {
+        let mut out: Vec<Key> = self.carry.map(Vec::from).unwrap_or_default();
+        out.extend(&self.word);
+        out.extend(&self.trailing);
+        out
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Action {
+    None,
+    /// A word just ended at a boundary key; the boundary is the event being handled, last in
+    /// `trailing`. The caller decides, and on a fix holds that event and calls `fixed`.
+    Word(Typed),
+    /// The convert key, with what it should convert.
+    Convert(Target),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Which {
+    Current,
+    Last,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Target {
+    /// The word being typed; `trailing` is empty.
+    Current(Typed),
+    /// The last finished word with its boundary. `undo` when it is an auto-fix the user is
+    /// taking back: revert it and remember the word as an exception.
+    Last { typed: Typed, undo: bool },
+    /// Nothing typed to convert: the selection (G3.1).
+    Selection,
+}
+
+/// A modifier that went down alone and may become a tap.
+#[derive(Clone, Copy)]
+struct Down {
+    code: u16,
+    at: Instant,
+}
+
+pub struct Keys {
+    gesture: Gesture,
+    /// The word being typed.
+    word: Vec<Key>,
+    layout: Script,
+    carry: Option<[Key; 2]>,
+    /// The word ran past `MAX_WORD`: ignore it until the next boundary.
+    overflow: bool,
+    /// The last finished word, kept until the next word starts, for the convert key.
+    last: Option<Typed>,
+    /// When the last word was auto-fixed, until any other key.
+    fixed_at: Option<Instant>,
+    down: Option<Down>,
+    /// The first tap of a possible double: its modifier kind and when it ended.
+    tapped: Option<(u16, Instant)>,
+}
+
+impl Keys {
+    pub fn new(gesture: Gesture) -> Self {
+        Self {
+            gesture,
+            word: Vec::new(),
+            layout: Script::Other,
+            carry: None,
+            overflow: false,
+            last: None,
+            fixed_at: None,
+            down: None,
+            tapped: None,
+        }
+    }
+
+    pub fn set_gesture(&mut self, gesture: Gesture) {
+        self.gesture = gesture;
+        self.down = None;
+        self.tapped = None;
+    }
+
+    /// Forget everything typed: the caret may be anywhere now.
+    pub fn reset(&mut self) {
+        self.clear_word();
+        self.last = None;
+        self.fixed_at = None;
+    }
+
+    fn clear_word(&mut self) {
+        self.word.clear();
+        self.carry = None;
+        self.overflow = false;
+    }
+
+    pub fn handle(&mut self, event: Event, at: Instant, letters: &impl Letters) -> Action {
+        match event {
+            Event::FlagsChanged { code, flags } => self.flags_changed(code, flags, at),
+            Event::KeyDown { code, flags, layout } => {
+                self.down = None;
+                self.tapped = None;
+                self.key_down(code, flags, layout, letters)
+            }
+            Event::MouseDown | Event::AppSwitched => {
+                self.down = None;
+                self.tapped = None;
+                self.reset();
+                Action::None
+            }
+        }
+    }
+
+    fn key_down(&mut self, code: u16, flags: u64, layout: Script, letters: &impl Letters) -> Action {
+        // Any key ends the undo window, even one that changes nothing here.
+        self.fixed_at = None;
+        if flags & (COMMAND | CONTROL | OPTION) != 0 || MOVES.contains(&code) || layout == Script::Other {
+            // A shortcut (bug 1), an Option character, the caret moving, or a layout the
+            // switcher doesn't work with.
+            self.reset();
+            return Action::None;
+        }
+        if code == BACKSPACE {
+            self.backspace();
+            return Action::None;
+        }
+        let key = Key { code, shift: flags & SHIFT != 0, caps: flags & CAPS != 0 };
+        if letters.is_letter(key) {
+            self.letter(key, layout);
+            return Action::None;
+        }
+        self.boundary(key, code)
+    }
+
+    fn letter(&mut self, key: Key, layout: Script) {
+        if !self.word.is_empty() && layout != self.layout {
+            // The layout changed mid-word (Caps Lock switches it on some Macs): the keys
+            // before belong to another reading. Start over from this one.
+            self.clear_word();
+        }
+        if self.word.is_empty() && !self.overflow {
+            self.carry = self.last.take().and_then(|last| {
+                let one_letter = last.word.len() == 1 && last.carry.is_none();
+                let one_space = last.trailing.len() == 1 && last.trailing[0] == Key::plain(SPACE);
+                (one_letter && one_space && last.layout == layout).then(|| [last.word[0], last.trailing[0]])
+            });
+            self.layout = layout;
+        }
+        self.last = None;
+        if self.overflow {
+            return;
+        }
+        self.word.push(key);
+        if self.word.len() > MAX_WORD {
+            self.clear_word();
+            self.overflow = true;
+        }
+    }
+
+    fn boundary(&mut self, key: Key, code: u16) -> Action {
+        let leaves_line = matches!(code, RETURN | KEYPAD_ENTER | TAB);
+        if self.overflow {
+            self.clear_word();
+            return Action::None;
+        }
+        if self.word.is_empty() {
+            // Another boundary after a word: "ghbdtn! " still converts as a whole.
+            match &mut self.last {
+                Some(last) if !leaves_line && last.trailing.len() < 4 => last.trailing.push(key),
+                _ => self.last = None,
+            }
+            return Action::None;
+        }
+        let typed = Typed {
+            layout: self.layout,
+            carry: self.carry.take(),
+            word: std::mem::take(&mut self.word),
+            trailing: vec![key],
+        };
+        // Return, Enter and Tab can send a message or leave the field: the word is reported
+        // for a fix before they go through, but not kept for the convert key after.
+        self.last = (!leaves_line).then(|| typed.clone());
+        Action::Word(typed)
+    }
+
+    fn backspace(&mut self) {
+        if self.overflow {
+            return;
+        }
+        if self.word.pop().is_some() {
+            if self.word.is_empty() {
+                self.carry = None;
+            }
+            return;
+        }
+        // Deleting back into the last word makes it the word being typed again.
+        let Some(last) = &mut self.last else { return };
+        last.trailing.pop();
+        if last.trailing.is_empty() {
+            let last = self.last.take().expect("checked above");
+            self.word = last.word;
+            self.layout = last.layout;
+            self.carry = last.carry;
+        }
+    }
+
+    fn flags_changed(&mut self, code: u16, flags: u64, at: Instant) -> Action {
+        let Some((device, own)) = modifier(code) else {
+            // Caps Lock or Fn: not a gesture, and it spoils one in progress.
+            self.down = None;
+            self.tapped = None;
+            return Action::None;
+        };
+        let pressed = flags & device != 0;
+        if pressed {
+            // Alone: no other modifier held.
+            let others = flags & (SHIFT | CONTROL | OPTION | COMMAND) & !own;
+            self.down = (others == 0).then_some(Down { code, at });
+            return Action::None;
+        }
+        let tap = matches!(self.down.take(), Some(d) if d.code == code && at.saturating_duration_since(d.at) <= TAP);
+        if !tap {
+            self.tapped = None;
+            return Action::None;
+        }
+        match self.gesture.wants(code) {
+            None => {
+                self.tapped = None;
+                Action::None
+            }
+            Some(false) => self.convert(at),
+            Some(true) => match self.tapped.take() {
+                Some((k, t)) if k == kind(code) && at.saturating_duration_since(t) <= DOUBLE => self.convert(at),
+                _ => {
+                    self.tapped = Some((kind(code), at));
+                    Action::None
+                }
+            },
+        }
+    }
+
+    fn convert(&mut self, at: Instant) -> Action {
+        self.tapped = None;
+        if !self.word.is_empty() && !self.overflow {
+            return Action::Convert(Target::Current(Typed {
+                layout: self.layout,
+                carry: self.carry,
+                word: self.word.clone(),
+                trailing: Vec::new(),
+            }));
+        }
+        if let Some(last) = &self.last {
+            let undo = matches!(self.fixed_at, Some(t) if at.saturating_duration_since(t) <= UNDO);
+            return Action::Convert(Target::Last { typed: last.clone(), undo });
+        }
+        Action::Convert(Target::Selection)
+    }
+
+    /// The caller fixed the word `Action::Word` just reported: it now reads in the other
+    /// layout, and the convert key can take the fix back for a while.
+    pub fn fixed(&mut self, at: Instant) {
+        if let Some(last) = &mut self.last {
+            last.layout = last.layout.other();
+        }
+        self.fixed_at = Some(at);
+    }
+
+    /// The caller converted what `Target` named: it reads in the other layout now, and typing
+    /// on continues it there.
+    pub fn converted(&mut self, which: Which) {
+        self.fixed_at = None;
+        match which {
+            Which::Current => self.layout = self.layout.other(),
+            Which::Last => {
+                if let Some(last) = &mut self.last {
+                    last.layout = last.layout.other();
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// U.S. letter keys plus the keys that are letters on the Mac Russian layout.
+    struct Fake;
+    impl Letters for Fake {
+        fn is_letter(&self, key: Key) -> bool {
+            const LETTER_KEYS: [u16; 26] =
+                [0, 11, 8, 2, 14, 3, 5, 4, 34, 38, 40, 37, 46, 45, 31, 35, 12, 15, 1, 17, 32, 9, 13, 7, 16, 6];
+            LETTER_KEYS.contains(&key.code) || [33, 30, 41, 39, 43, 47, 50].contains(&key.code)
+        }
+    }
+
+    const LAT: Script = Script::Latin;
+    const CYR: Script = Script::Cyrillic;
+    /// Shift+1: "!" in U.S., "!" in Russian. The comma key is no boundary: it is "б".
+    const BANG: Key = Key { code: 18, shift: true, caps: false };
+
+    /// The keycode of a U.S. letter.
+    fn code(c: char) -> u16 {
+        let i = "abcdefghijklmnopqrstuvwxyz".find(c).unwrap();
+        [0, 11, 8, 2, 14, 3, 5, 4, 34, 38, 40, 37, 46, 45, 31, 35, 12, 15, 1, 17, 32, 9, 13, 7, 16, 6][i]
+    }
+
+    fn keys_of(s: &str) -> Vec<Key> {
+        s.chars().map(|c| Key { code: code(c.to_ascii_lowercase()), shift: c.is_uppercase(), caps: false }).collect()
+    }
+
+    struct Run {
+        keys: Keys,
+        t: Instant,
+    }
+
+    impl Run {
+        fn new() -> Self {
+            Self::with(Gesture::DoubleShift)
+        }
+        fn with(g: Gesture) -> Self {
+            Self { keys: Keys::new(g), t: Instant::now() }
+        }
+        fn wait(&mut self, ms: u64) {
+            self.t += Duration::from_millis(ms);
+        }
+        fn send(&mut self, e: Event) -> Action {
+            self.wait(30);
+            self.keys.handle(e, self.t, &Fake)
+        }
+        fn key(&mut self, code: u16, flags: u64, layout: Script) -> Action {
+            self.send(Event::KeyDown { code, flags, layout })
+        }
+        /// Types letters in a layout; capitals with Shift. Returns the last action.
+        fn type_in(&mut self, s: &str, layout: Script) -> Action {
+            let mut last = Action::None;
+            for c in s.chars() {
+                last = match c {
+                    ' ' => self.key(SPACE, 0, layout),
+                    '!' => self.key(BANG.code, SHIFT, layout),
+                    '\n' => self.key(RETURN, 0, layout),
+                    '⌫' => self.key(BACKSPACE, 0, layout),
+                    _ => self.key(code(c.to_ascii_lowercase()), if c.is_uppercase() { SHIFT } else { 0 }, layout),
+                };
+            }
+            last
+        }
+        fn tap(&mut self, code: u16) -> Action {
+            let (device, own) = modifier(code).unwrap();
+            self.send(Event::FlagsChanged { code, flags: own | device });
+            self.send(Event::FlagsChanged { code, flags: 0 })
+        }
+        fn double_shift(&mut self) -> Action {
+            self.tap(LEFT_SHIFT);
+            self.tap(LEFT_SHIFT)
+        }
+    }
+
+    fn word(a: Action) -> Typed {
+        match a {
+            Action::Word(t) => t,
+            other => panic!("expected a word, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_word_ends_at_a_space() {
+        let mut r = Run::new();
+        let t = word(r.type_in("ghbdtn ", LAT));
+        assert_eq!(t.word, keys_of("ghbdtn"));
+        assert_eq!(t.trailing, vec![Key::plain(SPACE)]);
+        assert_eq!(t.layout, LAT);
+        assert_eq!(t.carry, None);
+    }
+
+    #[test]
+    fn keys_that_are_letters_in_russian_stay_in_the_word() {
+        // "[jhjij" is "хорошо": the bracket is a letter there.
+        let mut r = Run::new();
+        assert_eq!(r.key(33, 0, LAT), Action::None);
+        let t = word(r.type_in("jhjij ", LAT));
+        assert_eq!(t.word.len(), 6);
+    }
+
+    #[test]
+    fn capitals_are_kept_with_the_key() {
+        let mut r = Run::new();
+        let t = word(r.type_in("Ghbdtn ", LAT));
+        assert!(t.word[0].shift);
+    }
+
+    #[test]
+    fn a_shortcut_clears_the_word_bug_1() {
+        let mut r = Run::new();
+        r.type_in("gh", LAT);
+        r.key(code('k'), COMMAND, LAT);
+        let t = word(r.type_in("bdtn ", LAT));
+        assert_eq!(t.word, keys_of("bdtn"), "no fix may span the shortcut");
+        r.type_in("ab", LAT);
+        r.key(code('a'), CONTROL, LAT);
+        assert_eq!(r.type_in(" ", LAT), Action::None);
+    }
+
+    #[test]
+    fn option_characters_clear_the_word() {
+        let mut r = Run::new();
+        r.type_in("gh", LAT);
+        r.key(code('e'), OPTION, LAT);
+        assert_eq!(word(r.type_in("x ", LAT)).word, keys_of("x"));
+    }
+
+    #[test]
+    fn moving_the_caret_or_clicking_forgets_everything() {
+        for e in [
+            Event::KeyDown { code: 123, flags: 0, layout: LAT },
+            Event::KeyDown { code: 53, flags: 0, layout: LAT },
+            Event::MouseDown,
+            Event::AppSwitched,
+        ] {
+            let mut r = Run::new();
+            r.type_in("ghbdtn ", LAT);
+            r.type_in("ab", LAT);
+            r.send(e);
+            assert_eq!(r.type_in(" ", LAT), Action::None, "{e:?}");
+            assert_eq!(r.double_shift(), Action::Convert(Target::Selection), "{e:?}");
+        }
+    }
+
+    #[test]
+    fn a_layout_change_mid_word_starts_over() {
+        let mut r = Run::new();
+        r.type_in("gh", LAT);
+        let t = word(r.type_in("bd ", CYR));
+        assert_eq!(t.word, keys_of("bd"));
+        assert_eq!(t.layout, CYR);
+    }
+
+    #[test]
+    fn a_layout_outside_the_pair_is_not_tracked() {
+        let mut r = Run::new();
+        r.type_in("gh", Script::Other);
+        assert_eq!(r.type_in(" ", Script::Other), Action::None);
+    }
+
+    #[test]
+    fn backspace_takes_back_a_key() {
+        let mut r = Run::new();
+        let t = word(r.type_in("ghbx⌫dtn ", LAT));
+        assert_eq!(t.word, keys_of("ghbdtn"));
+    }
+
+    #[test]
+    fn backspace_after_the_space_reopens_the_word() {
+        let mut r = Run::new();
+        r.type_in("ghbd ⌫", LAT);
+        let t = word(r.type_in("tn ", LAT));
+        assert_eq!(t.word, keys_of("ghbdtn"));
+    }
+
+    #[test]
+    fn too_long_is_a_token_not_a_word() {
+        let mut r = Run::new();
+        assert_eq!(r.type_in(&"ab".repeat(20), LAT), Action::None);
+        assert_eq!(r.type_in(" ", LAT), Action::None);
+        assert!(matches!(r.type_in("ok ", LAT), Action::Word(_)), "the next word is tracked again");
+    }
+
+    #[test]
+    fn a_one_letter_word_before_is_carried() {
+        // "Z levf" is "Я думаю".
+        let mut r = Run::new();
+        assert!(matches!(r.type_in("Z ", LAT), Action::Word(_)));
+        let t = word(r.type_in("levf ", LAT));
+        let z = Key { code: code('z'), shift: true, caps: false };
+        assert_eq!(t.carry, Some([z, Key::plain(SPACE)]));
+        assert_eq!(t.keys().len(), 2 + 4 + 1);
+    }
+
+    #[test]
+    fn nothing_is_carried_across_two_spaces_a_comma_or_a_layout() {
+        for (first, layout) in [("z  ", LAT), ("z! ", LAT), ("z ", CYR)] {
+            let mut r = Run::new();
+            r.type_in(first, layout);
+            assert_eq!(word(r.type_in("levf ", LAT)).carry, None, "{first:?} {layout:?}");
+        }
+        let mut r = Run::new();
+        r.type_in("zz ", LAT);
+        assert_eq!(word(r.type_in("levf ", LAT)).carry, None, "two letters is a word of its own");
+    }
+
+    #[test]
+    fn double_shift_converts_the_word_being_typed() {
+        let mut r = Run::new();
+        r.type_in("ghbd", LAT);
+        match r.double_shift() {
+            Action::Convert(Target::Current(t)) => {
+                assert_eq!(t.word, keys_of("ghbd"));
+                assert!(t.trailing.is_empty());
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn after_the_space_it_converts_the_last_word_with_its_boundaries() {
+        let mut r = Run::new();
+        r.type_in("ghbdtn! ", LAT);
+        match r.double_shift() {
+            Action::Convert(Target::Last { typed, undo }) => {
+                assert_eq!(typed.word, keys_of("ghbdtn"));
+                assert_eq!(typed.trailing, vec![BANG, Key::plain(SPACE)]);
+                assert!(!undo);
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn return_reports_the_word_but_keeps_nothing() {
+        let mut r = Run::new();
+        assert!(matches!(r.type_in("ghbdtn\n", LAT), Action::Word(_)));
+        assert_eq!(r.double_shift(), Action::Convert(Target::Selection));
+    }
+
+    #[test]
+    fn a_new_word_drops_the_last_one() {
+        let mut r = Run::new();
+        r.type_in("ghbdtn ", LAT);
+        r.type_in("rf", LAT);
+        assert!(matches!(r.double_shift(), Action::Convert(Target::Current(t)) if t.word == keys_of("rf")));
+    }
+
+    #[test]
+    fn shift_for_a_capital_is_not_a_tap() {
+        let mut r = Run::new();
+        r.send(Event::FlagsChanged { code: LEFT_SHIFT, flags: SHIFT | DEVICE_LEFT_SHIFT });
+        r.key(code('g'), SHIFT, LAT);
+        r.send(Event::FlagsChanged { code: LEFT_SHIFT, flags: 0 });
+        assert_eq!(r.tap(LEFT_SHIFT), Action::None);
+    }
+
+    #[test]
+    fn a_slow_double_or_a_held_shift_is_not_a_gesture() {
+        let mut r = Run::new();
+        r.type_in("ab", LAT);
+        r.tap(LEFT_SHIFT);
+        r.wait(500);
+        assert_eq!(r.tap(LEFT_SHIFT), Action::None);
+
+        let mut r = Run::new();
+        r.type_in("ab", LAT);
+        r.tap(LEFT_SHIFT);
+        r.send(Event::FlagsChanged { code: LEFT_SHIFT, flags: SHIFT | DEVICE_LEFT_SHIFT });
+        r.wait(400);
+        assert_eq!(r.send(Event::FlagsChanged { code: LEFT_SHIFT, flags: 0 }), Action::None);
+    }
+
+    #[test]
+    fn left_then_right_shift_is_a_double() {
+        let mut r = Run::new();
+        r.type_in("ab", LAT);
+        r.tap(LEFT_SHIFT);
+        assert!(matches!(r.tap(RIGHT_SHIFT), Action::Convert(_)));
+    }
+
+    #[test]
+    fn a_chord_is_not_a_tap() {
+        // ⌘ held, Shift tapped: a shortcut being built, not the convert key.
+        let mut r = Run::new();
+        r.type_in("ab", LAT);
+        for _ in 0..2 {
+            r.send(Event::FlagsChanged { code: LEFT_SHIFT, flags: COMMAND | SHIFT | DEVICE_LEFT_SHIFT });
+            r.send(Event::FlagsChanged { code: LEFT_SHIFT, flags: COMMAND });
+        }
+        assert_eq!(r.tap(LEFT_COMMAND), Action::None);
+        assert!(matches!(r.double_shift(), Action::Convert(Target::Current(_))), "the word is still there");
+    }
+
+    #[test]
+    fn single_and_sided_gestures() {
+        let mut r = Run::with(Gesture::Option);
+        r.type_in("ab", LAT);
+        assert!(matches!(r.tap(LEFT_OPTION), Action::Convert(_)));
+
+        let mut r = Run::with(Gesture::RightOption);
+        r.type_in("ab", LAT);
+        assert_eq!(r.tap(LEFT_OPTION), Action::None);
+        assert!(matches!(r.tap(RIGHT_OPTION), Action::Convert(_)));
+
+        let mut r = Run::with(Gesture::RightCommand);
+        r.type_in("ab", LAT);
+        assert!(matches!(r.tap(RIGHT_COMMAND), Action::Convert(_)));
+
+        let mut r = Run::with(Gesture::DoubleOption);
+        r.type_in("ab", LAT);
+        assert_eq!(r.tap(LEFT_OPTION), Action::None);
+        assert!(matches!(r.tap(LEFT_OPTION), Action::Convert(_)));
+    }
+
+    #[test]
+    fn the_gesture_parses_from_config() {
+        assert_eq!(Gesture::parse("double_shift"), Some(Gesture::DoubleShift));
+        assert_eq!(Gesture::parse("right_command"), Some(Gesture::RightCommand));
+        assert_eq!(Gesture::parse("shift"), None);
+    }
+
+    #[test]
+    fn convert_right_after_a_fix_is_an_undo() {
+        let mut r = Run::new();
+        r.type_in("ghbdtn ", LAT);
+        r.keys.fixed(r.t);
+        match r.double_shift() {
+            Action::Convert(Target::Last { typed, undo }) => {
+                assert!(undo);
+                assert_eq!(typed.layout, CYR, "it reads in the layout the fix switched to");
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn no_undo_after_a_while_or_after_another_key() {
+        let mut r = Run::new();
+        r.type_in("ghbdtn ", LAT);
+        r.keys.fixed(r.t);
+        r.wait(6000);
+        assert!(matches!(r.double_shift(), Action::Convert(Target::Last { undo: false, .. })));
+
+        let mut r = Run::new();
+        r.type_in("ghbdtn ", LAT);
+        r.keys.fixed(r.t);
+        r.type_in(" ", CYR);
+        assert!(matches!(r.double_shift(), Action::Convert(Target::Last { undo: false, .. })));
+    }
+
+    #[test]
+    fn typing_on_after_a_convert_continues_the_word() {
+        let mut r = Run::new();
+        r.type_in("ghbd", LAT);
+        assert!(matches!(r.double_shift(), Action::Convert(Target::Current(_))));
+        r.keys.converted(Which::Current);
+        let t = word(r.type_in("tn ", CYR));
+        assert_eq!(t.word, keys_of("ghbdtn"), "the layout switch is not a mid-word change");
+        assert_eq!(t.layout, CYR);
+    }
+}

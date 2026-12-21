@@ -34,6 +34,17 @@ pub enum Script {
     Other,
 }
 
+impl Script {
+    /// The layout a fix switches to. `Other` has none.
+    pub fn other(self) -> Script {
+        match self {
+            Script::Latin => Script::Cyrillic,
+            Script::Cyrillic => Script::Latin,
+            Script::Other => Script::Other,
+        }
+    }
+}
+
 /// What the letter keys of a layout produce, decided by majority so one odd key (a layout
 /// that puts "ё" on the backtick) doesn't tip it.
 pub fn script_of(letters: &str) -> Script {

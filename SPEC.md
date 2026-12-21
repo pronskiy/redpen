@@ -24,7 +24,7 @@
 
 ### Current focus
 
-**Now on: Epic G — the G1 → G2 gate.** The probe passed the three measured guardrails (false switches 7 EN / 2 RU of 5,000, catches 98.9% / 99.1%, p99 0.32 ms off the main thread); the last one waits for Roman to read the false switches, misses and hard cases. Next: G2.1, the key buffer.
+**Now on: Epic G — G2.2, the tap.** G2.1 (the key buffer) is done. G1 passed all four guardrails (false switches 7 EN / 2 RU of 5,000, catches 98.9% / 99.1%, p99 0.32 ms off the main thread; Roman accepted the lists), so G2 builds on the macOS spell checker.
 
 **Before that: Epic D — built; its remaining guardrails need Roman (by eye, two displays, a day with the switches on).** Epic F: its dogfood week, and the F3 guardrails (select and copy from the card) checked in the app, both Roman. The MVP validation items
 below still need Roman and don't block it.
@@ -578,7 +578,7 @@ Before anything sits in the keystroke path, find out whether macOS's own spell c
 | No wrong switches | Top 5,000 English and top 5,000 Russian words typed in the right layout: at most 10 in each would be switched | ✅ | 7 English (ve, jr, tim, ceo, nba, gen, dj), 2 Russian (рф → ha, кн → ry); all lowercase abbreviations or names, which typed with their capitals would stay. Was 8 / 9 before #65 |
 | Catches | The same words typed in the wrong layout, 3+ letters: at least 95% would be switched | ✅ | English 98.9% (4,824 / 4,877), Russian 99.1% (4,848 / 4,892). Misses: lowercase abbreviations (сша, нато, fbi), British spellings (the `en` checker is American), and 37 words whose wrong reading is a word too (her → рук, here → руку, but → иге) |
 | Fast enough for the tap | One decision (two spell checks) p99 ≤ 5 ms, called from a non-main thread | ✅ | Worker thread: p50 0.11 ms, p99 0.32 ms, max 3–10 ms across runs, first call 0.1 ms; a 400-word sample answered the same on the main thread |
-| Hard cases read | Roman has read the false switches and misses on the hard-case list and accepts them | 🔲 | 61 of 62 as expected. The one off: "ну" typed on the U.S. layout is "ye", an English word, so it stays; the convert key fixes it. Waiting for Roman |
+| Hard cases read | Roman has read the false switches and misses on the hard-case list and accepts them | ✅ | 61 of 62 as expected. The one off: "ну" typed on the U.S. layout is "ye", an English word, so it stays; the convert key fixes it. Roman read the lists 2026-12-21: "Списки терпимы, начинай G2" |
 
 If the spell checker fails on speed or threading, the fallback is bundled word lists compiled into an `fst` automaton, the same shape as Caramba's dictionary. That is a decision row, not a silent swap.
 
@@ -588,7 +588,7 @@ Everything needed to turn Caramba off on day one.
 
 | Step | Description | Status | Notes |
 |------|-------------|--------|-------|
-| G2.1 | `switcher/keys.rs`: key buffer, word boundaries, reset rules, modifier-tap gestures; pure, injected events and clock | 🔲 | |
+| G2.1 | `switcher/keys.rs`: key buffer, word boundaries, reset rules, modifier-tap gestures; pure, injected events and clock | ✅ | 26 tests. Which keys are letters comes from the layout pair (the comma key is "б", so "ghbdtn," is one word). *Claude's calls:* ⌥ chords clear like ⌘/⌃ (they type special characters, not letters); Return, Enter and Tab end a word but keep nothing for the convert key, since they may send it; Backspace after the space reopens the last word; a word past 32 keys is a token and ignored; extra boundaries after a word ("ghbdtn! ") stay with it, up to four; left and right of a modifier make one double (left Shift then right Shift counts) |
 | G2.2 | `switcher/tap.rs`: active `CGEventTap` on its own run-loop thread; secure-input bypass; `catch_unwind` around the callback | 🔲 | |
 | G2.3 | `switcher/fix.rs`: switch layout with read-back and retry, Backspaces, replay keycodes at the session tap | 🔲 | |
 | G2.4 | Editable-field check through Accessibility, cached off the tap thread; Telegram probe | 🔲 | |
