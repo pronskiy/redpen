@@ -25,7 +25,7 @@
 
 ### Current focus
 
-**Now on: Epic G — the G2 guardrails, by hand.** G2.1–G2.7 are built and unit-tested (140 tests), but nothing has run in the keystroke path yet. Roman turns on "Layout Switcher" in the tray, types, and reports; the Telegram focus probe (G2.4) comes from the same log. G1 passed all four guardrails (false switches 7 EN / 2 RU of 5,000, catches 98.9% / 99.1%, p99 0.32 ms off the main thread; Roman accepted the lists), so G2 builds on the macOS spell checker.
+**Now on: Epic G — the G2 guardrails, by hand.** G2.1–G2.7 are built and running: after the freeze fix Roman ran it in `tauri dev` and reported "работает все четко" (2026-12-21). The guardrails below are still to be checked one by one (Mimestream `e`×30, Ghostty, never quiet, undo), and the Telegram focus probe (G2.4) needs the `focus in ru.keepcoder.Telegram` line from the run log. G1 passed all four guardrails (false switches 7 EN / 2 RU of 5,000, catches 98.9% / 99.1%, p99 0.32 ms off the main thread; Roman accepted the lists), so G2 builds on the macOS spell checker.
 
 **Before that: Epic D — built; its remaining guardrails need Roman (by eye, two displays, a day with the switches on).** Epic F: its dogfood week, and the F3 guardrails (select and copy from the card) checked in the app, both Roman. The MVP validation items
 below still need Roman and don't block it.
