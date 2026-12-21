@@ -285,7 +285,8 @@ fn chores(rx: mpsc::Receiver<Chore>, dir: PathBuf) {
             seen = mtime;
             reload = false;
             let mut all = std::fs::read_to_string(&exceptions).map(|t| parse_exceptions(&t)).unwrap_or_default();
-            if let Some(s) = SETTINGS.lock().unwrap().clone() {
+            let settings = SETTINGS.lock().unwrap().clone();
+            if let Some(s) = settings {
                 all.extend(s.exceptions.iter().cloned());
             }
             *EXCEPTIONS.lock().unwrap() = Some(Arc::new(all));
@@ -385,8 +386,9 @@ thread_local! {
 
 extern "C" fn callback(_proxy: Ref, kind: u32, event: Ref, _info: Ref) -> Ref {
     if kind == DISABLED_BY_TIMEOUT || kind == DISABLED_BY_USER_INPUT {
-        if let Some(tap) = TAP.lock().unwrap().as_ref() {
-            unsafe { CGEventTapEnable(tap.port as Ref, true) };
+        let port = TAP.lock().unwrap().as_ref().map(|t| t.port);
+        if let Some(port) = port {
+            unsafe { CGEventTapEnable(port as Ref, true) };
         }
         log(format!("tap was disabled ({}), enabled again", if kind == DISABLED_BY_TIMEOUT { "timeout" } else { "user input" }));
         return event;
@@ -664,7 +666,8 @@ fn spawn_tap(pair: Arc<Pair>) -> Result<(), String> {
 }
 
 fn stop_tap() {
-    if let Some(tap) = TAP.lock().unwrap().take() {
+    let tap = TAP.lock().unwrap().take();
+    if let Some(tap) = tap {
         unsafe { CFRunLoopStop(tap.runloop as Ref) };
     }
 }
@@ -678,8 +681,14 @@ fn load_pair() -> Result<Arc<Pair>, String> {
     Ok(pair)
 }
 
-/// Bring the tap up if it should be up. Called from the main thread and the watchdog.
+/// One start at a time: the tray and the watchdog can both ask at once, and two taps would
+/// fix every word twice.
+static STARTING: Mutex<()> = Mutex::new(());
+
+/// Bring the tap up if it should be up. Never on the main thread: it can wait on main for
+/// the layouts, and the tap thread's start.
 fn ensure_running() {
+    let _one = STARTING.lock().unwrap();
     if !ENABLED.load(Ordering::Relaxed) {
         return;
     }
@@ -691,7 +700,10 @@ fn ensure_running() {
     if TAP.lock().unwrap().is_some() {
         return;
     }
-    let pair = match PAIR.lock().unwrap().clone() {
+    // Out of the lock first: in a `match` the guard would live through the arms, and
+    // `load_pair` takes the same lock. That froze the app on the first click (G2.2).
+    let cached = PAIR.lock().unwrap().clone();
+    let pair = match cached {
         Some(p) => Ok(p),
         None => on_main(Duration::from_secs(2), load_pair).unwrap_or_else(|| Err("the main thread is busy".into())),
     };
@@ -705,6 +717,10 @@ fn ensure_running() {
     match spawn_tap(pair) {
         Ok(()) => set_status(Status::On),
         Err(why) => set_status(Status::Failed(why)),
+    }
+    // Turned off while it was starting.
+    if !ENABLED.load(Ordering::Relaxed) {
+        stop_tap();
     }
 }
 
@@ -814,13 +830,19 @@ pub fn init(dir: PathBuf, settings: Settings, on_status: impl Fn(&Status) + Send
     observe();
 }
 
-/// From the tray, on the main thread.
+/// From the tray, on the main thread. Returns at once: the tap starts on another thread,
+/// and the tray hears how it went through the status callback.
 pub fn set_enabled(on: bool) {
     ENABLED.store(on, Ordering::Relaxed);
     if on {
-        // Layouts may have changed since the last time: read them again.
-        *PAIR.lock().unwrap() = None;
-        ensure_running();
+        // Layouts may have changed since the last time: read them again, here, since this
+        // is the main thread.
+        if let Err(why) = load_pair() {
+            *PAIR.lock().unwrap() = None;
+            set_status(Status::Unsupported(why));
+            return;
+        }
+        let _ = std::thread::Builder::new().name("redpen-switcher-start".into()).spawn(ensure_running);
     } else {
         stop_tap();
         set_status(Status::Off);
