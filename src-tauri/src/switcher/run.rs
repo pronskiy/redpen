@@ -59,7 +59,22 @@ extern "C" {
     fn CFRunLoopRun();
     fn CFRunLoopStop(rl: Ref);
     fn CFRelease(cf: *const c_void);
+    fn CFStringCreateWithCString(allocator: Ref, s: *const std::ffi::c_char, encoding: u32) -> Ref;
+    fn CFNotificationCenterGetDistributedCenter() -> Ref;
+    fn CFNotificationCenterAddObserver(
+        center: Ref,
+        observer: *const c_void,
+        callback: NotifyCallback,
+        name: *const c_void,
+        object: *const c_void,
+        suspension: isize,
+    );
 }
+
+type NotifyCallback = extern "C" fn(center: Ref, observer: Ref, name: *const c_void, object: *const c_void, info: *const c_void);
+const UTF8: u32 = 0x0800_0100;
+/// `CFNotificationSuspensionBehaviorDeliverImmediately`.
+const DELIVER_IMMEDIATELY: isize = 4;
 
 extern "C" {
     static _dispatch_main_q: u8;
@@ -522,6 +537,9 @@ impl Local {
         if self.disagreements <= 5 || self.disagreements.is_multiple_of(500) {
             log(format!("layout disagreement #{}: key {code} typed {c:?}, current {current:?}, by character {by_char:?}", self.disagreements));
         }
+        // The record is behind: have the main thread read the layout again, without waiting,
+        // so the next key is placed right even if a change notification went missing.
+        refresh_current_soon();
         Script::Other
     }
 
@@ -754,6 +772,36 @@ fn watchdog() {
 
 // ---- observers (main thread) ------------------------------------------------------------
 
+/// Main thread: read the current layout into `CURRENT`.
+fn refresh_current() {
+    let pair = PAIR.lock().unwrap().clone();
+    if let (Some(pair), Some(id)) = (pair, current_id()) {
+        CURRENT.store(enc_script(pair.script_of_id(&id)), Ordering::Relaxed);
+    }
+}
+
+static REFRESH_PENDING: AtomicBool = AtomicBool::new(false);
+
+extern "C" fn refresh_on_main(_: Ref) {
+    REFRESH_PENDING.store(false, Ordering::Relaxed);
+    let _ = std::panic::catch_unwind(refresh_current);
+}
+
+/// From any thread, without waiting; one request in flight at a time.
+fn refresh_current_soon() {
+    if !REFRESH_PENDING.swap(true, Ordering::Relaxed) {
+        unsafe { dispatch_async_f(&_dispatch_main_q, std::ptr::null_mut(), refresh_on_main) };
+    }
+}
+
+extern "C" fn layout_changed(_: Ref, _: Ref, _: *const c_void, _: *const c_void, _: *const c_void) {
+    if unsafe { pthread_main_np() } != 0 {
+        let _ = std::panic::catch_unwind(refresh_current);
+    } else {
+        refresh_current_soon();
+    }
+}
+
 fn front_app_changed(bundle: String) {
     let mode = mode_for(&bundle, &settings().apps);
     MODE.store(enc_mode(mode), Ordering::Relaxed);
@@ -766,7 +814,7 @@ fn front_app_changed(bundle: String) {
 fn observe() {
     use block2::RcBlock;
     use objc2_app_kit::{NSRunningApplication, NSWorkspace};
-    use objc2_foundation::{NSDistributedNotificationCenter, NSNotification, NSOperationQueue, NSString};
+    use objc2_foundation::{NSNotification, NSOperationQueue, NSString};
     use std::ptr::NonNull;
 
     if let Some(front) = NSWorkspace::sharedWorkspace().frontmostApplication() {
@@ -786,12 +834,6 @@ fn observe() {
         };
         front_app_changed(bundle);
     });
-    let layout_changed = RcBlock::new(|_: NonNull<NSNotification>| {
-        let pair = PAIR.lock().unwrap().clone();
-        if let (Some(pair), Some(id)) = (pair, current_id()) {
-            CURRENT.store(enc_script(pair.script_of_id(&id)), Ordering::Relaxed);
-        }
-    });
     unsafe {
         let center = NSWorkspace::sharedWorkspace().notificationCenter();
         let token = center.addObserverForName_object_queue_usingBlock(
@@ -801,14 +843,26 @@ fn observe() {
             &switched,
         );
         std::mem::forget(token);
-        let distributed = NSDistributedNotificationCenter::defaultCenter();
-        let token = distributed.addObserverForName_object_queue_usingBlock(
-            Some(&NSString::from_str("com.apple.Carbon.TISNotifySelectedKeyboardInputSourceChanged")),
-            None,
-            Some(&NSOperationQueue::mainQueue()),
-            &layout_changed,
+        // Not NSDistributedNotificationCenter's block API: once the app has been active (a
+        // launch, a click on the tray icon) AppKit suspends distributed notifications for
+        // as long as it is inactive, which for a menu-bar app is always. A layout switched
+        // by hand then went unheard, every key disagreed with the stale record, and nothing
+        // was fixed until the tray menu was opened again (G2, 2026-12-22).
+        let name = CFStringCreateWithCString(
+            std::ptr::null_mut(),
+            c"com.apple.Carbon.TISNotifySelectedKeyboardInputSourceChanged".as_ptr(),
+            UTF8,
         );
-        std::mem::forget(token);
+        static OBSERVER: u8 = 0;
+        CFNotificationCenterAddObserver(
+            CFNotificationCenterGetDistributedCenter(),
+            &OBSERVER as *const u8 as *const c_void,
+            layout_changed,
+            name,
+            std::ptr::null(),
+            DELIVER_IMMEDIATELY,
+        );
+        CFRelease(name);
     }
 }
 

@@ -279,6 +279,11 @@ impl Keys {
             // A shortcut (bug 1), an Option character, the caret moving, or a layout the
             // switcher doesn't work with.
             self.reset();
+            if layout == Script::Other && letters.is_letter(Key { code, shift: flags & SHIFT != 0, caps: flags & CAPS != 0 }) {
+                // A letter we couldn't place: what follows is the rest of its word, never a
+                // word of its own. Skip to the next boundary.
+                self.overflow = true;
+            }
             return Action::None;
         }
         if code == BACKSPACE {
@@ -605,6 +610,16 @@ mod tests {
         let mut r = Run::new();
         r.type_in("gh", Script::Other);
         assert_eq!(r.type_in(" ", Script::Other), Action::None);
+    }
+
+    #[test]
+    fn an_untracked_letter_drops_the_rest_of_its_word() {
+        // The layout record catches up after the first letter of "ghbdtn": "hbdtn" alone is
+        // not what was typed, so it must not be checked. The next word is.
+        let mut r = Run::new();
+        r.type_in("g", Script::Other);
+        assert_eq!(r.type_in("hbdtn ", LAT), Action::None);
+        assert_eq!(word(r.type_in("ghbdtn ", LAT)).word, keys_of("ghbdtn"));
     }
 
     #[test]
