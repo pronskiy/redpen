@@ -59,9 +59,11 @@ gives you a button that opens the right settings pane.
 
 **Layout Switcher** (menu bar, off by default) fixes a word typed in the wrong keyboard
 layout when you finish it: `ghbdtn ` becomes `привет `. It needs one Latin and one Cyrillic
-layout enabled, works only in text fields, and leaves shortcuts alone. Every fix is logged
-to `switcher.log` next to config.json; the convert key and per-app modes are in
-`config.example.jsonc`.
+layout enabled, works only in text fields, and leaves shortcuts alone. On the Russian layout
+four symbol pairs are fixed as soon as you type them: `ЭЭ` → `""`, `-Ю` → `->`, `=Ю` → `=>`,
+`Б-` → `<-`. Every fix is logged to `switcher.log` next to config.json, and the switcher's own
+notes (what it held back and why) to `switcher-debug.log`; the convert key and per-app modes
+are in `config.example.jsonc`.
 
 The card never takes keyboard focus, so your cursor stays exactly where it was — you can
 read the note and keep typing in the app you were already in.

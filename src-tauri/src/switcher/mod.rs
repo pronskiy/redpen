@@ -78,6 +78,12 @@ pub fn journal_path(dir: &Path) -> PathBuf {
     dir.join("switcher.log")
 }
 
+/// The switcher's own notes: focus answers, layout disagreements, fixes it held back. The
+/// installed app has no terminal, so this is where they can be read.
+pub fn debug_log_path(dir: &Path) -> PathBuf {
+    dir.join("switcher-debug.log")
+}
+
 /// The app's own state, which nobody edits by hand (decision #62 keeps code out of
 /// config.json). Only the switcher's on/off lives here so far.
 fn state_path(dir: &Path) -> PathBuf {

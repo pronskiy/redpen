@@ -13,11 +13,11 @@
 //! - **watchdog**: every 2 s checks the tap is alive and enabled, re-creates it if not, and
 //!   names any quiet state in the tray (bug 2).
 
-use super::engine::{mode_for, plan_convert, plan_fix, Context, Mode, Plan, Render};
+use super::engine::{allowed, mode_for, plan_convert, plan_symbols, plan_word, Context, Mode, Plan, Render};
 use super::keys::{Action, Event, Keys, Letters, Target, Which, BACKSPACE, CAPS, SHIFT};
 use super::layout::{current_id, enabled_pair, select, Key, Pair, Script};
 use super::spell::MacSpeller;
-use super::{exceptions_path, journal_path, parse_exceptions, Settings};
+use super::{debug_log_path, exceptions_path, journal_path, parse_exceptions, Settings};
 use std::cell::RefCell;
 use std::collections::HashSet;
 use std::ffi::c_void;
@@ -165,6 +165,8 @@ static APP_SWITCHED: AtomicBool = AtomicBool::new(false);
 /// 0 unknown, 1 a text field, 2 something else.
 static FOCUS: AtomicU8 = AtomicU8::new(0);
 static FOCUS_ASKED_MS: AtomicU64 = AtomicU64::new(0);
+/// The focused element's role behind `FOCUS`, for the debug log.
+static FOCUS_ROLE: Mutex<String> = Mutex::new(String::new());
 static FOCUS_WAKE: (Mutex<Option<Duration>>, Condvar) = (Mutex::new(None), Condvar::new());
 
 fn enc_script(s: Script) -> u8 {
@@ -213,7 +215,7 @@ fn set_status(s: Status) {
     }
     *cur = s.clone();
     drop(cur);
-    eprintln!("[redpen] switcher: {s:?}");
+    log(format!("{s:?}"));
     if let Some(f) = ON_STATUS.get() {
         f(&s);
     }
@@ -269,13 +271,25 @@ const JOURNAL_KEEP: usize = 1000;
 fn chores(rx: mpsc::Receiver<Chore>, dir: PathBuf) {
     let journal = journal_path(&dir);
     let exceptions = exceptions_path(&dir);
+    let debug = debug_log_path(&dir);
     trim_journal(&journal);
+    trim_journal(&debug);
     let mut written = 0usize;
+    let mut noted = 0usize;
     let mut seen: Option<SystemTime> = None;
     let mut reload = true;
     loop {
         match rx.recv_timeout(Duration::from_secs(2)) {
-            Ok(Chore::Log(s)) => eprintln!("[redpen] switcher: {s}"),
+            Ok(Chore::Log(s)) => {
+                eprintln!("[redpen] switcher: {s}");
+                if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&debug) {
+                    let _ = writeln!(f, "{}\t{s}", humantime(SystemTime::now()));
+                }
+                noted += 1;
+                if noted.is_multiple_of(200) {
+                    trim_journal(&debug);
+                }
+            }
             Ok(Chore::Journal(line)) => {
                 if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&journal) {
                     let _ = writeln!(f, "{line}");
@@ -375,6 +389,7 @@ fn focus_worker() {
             Ordering::Relaxed,
         );
         FOCUS_ASKED_MS.store(now_ms(), Ordering::Relaxed);
+        *FOCUS_ROLE.lock().unwrap() = role.clone();
         // One line per app, so the log says how each one answers (Telegram, G2.4).
         let app = FRONT.lock().unwrap().clone();
         if app != last_app {
@@ -393,6 +408,7 @@ struct Local {
     source: Ref,
     pair: Arc<Pair>,
     disagreements: u32,
+    disagreement_logged_ms: u64,
 }
 
 thread_local! {
@@ -444,6 +460,7 @@ impl Local {
             source: unsafe { CGEventSourceCreate(PRIVATE_STATE) },
             pair,
             disagreements: 0,
+            disagreement_logged_ms: 0,
         }
     }
 
@@ -484,20 +501,46 @@ impl Local {
                     FOCUS_ASKED_MS.store(now_ms(), Ordering::Relaxed);
                     ask_focus(Duration::ZERO);
                 }
+                let exceptions = || EXCEPTIONS.lock().unwrap().clone().unwrap_or_default();
+                let focus = match FOCUS.load(Ordering::Relaxed) {
+                    1 => Some(true),
+                    2 => Some(false),
+                    _ => None,
+                };
                 match self.keys.handle(Event::KeyDown { code, flags, layout }, at, &*self.pair) {
                     Action::Word(typed) => {
-                        let exceptions = EXCEPTIONS.lock().unwrap().clone().unwrap_or_default();
-                        let focus = match FOCUS.load(Ordering::Relaxed) {
-                            1 => Some(true),
-                            2 => Some(false),
-                            _ => None,
-                        };
+                        let exceptions = exceptions();
                         let ctx = Context { mode, focus_is_text: focus, exceptions: &exceptions };
-                        let Some(plan) = plan_fix(&typed, &ctx, &*self.pair, &self.speller) else { return true };
+                        let may = allowed(&ctx);
+                        if !may && mode != Mode::Auto {
+                            return true;
+                        }
+                        let Some(plan) = plan_word(&typed, &exceptions, &*self.pair, &self.speller) else { return true };
+                        if !may {
+                            // The misses worth reading about: a fix the focus check held back.
+                            let role = FOCUS_ROLE.try_lock().map(|r| r.clone()).unwrap_or_default();
+                            log(format!("held back {:?} → {:?}: focus {focus:?} ({role})", plan.before, plan.after));
+                            return true;
+                        }
                         if self.execute(&plan, &settings) {
                             self.keys.fixed(at, plan.with_carry);
                             journal("fix", &plan);
                             // The boundary key was replayed with the word.
+                            false
+                        } else {
+                            true
+                        }
+                    }
+                    Action::Symbols(pair) => {
+                        let exceptions = exceptions();
+                        if !allowed(&Context { mode, focus_is_text: focus, exceptions: &exceptions }) {
+                            return true;
+                        }
+                        let plan = plan_symbols(&pair, &*self.pair);
+                        if self.execute(&plan, &settings) {
+                            self.keys.symbols_fixed(at, pair);
+                            journal("symbols", &plan);
+                            // The second key was replayed with the first.
                             false
                         } else {
                             true
@@ -529,13 +572,17 @@ impl Local {
         let s = String::from_utf16_lossy(&buf[..n.min(buf.len())]);
         let mut chars = s.chars();
         let (Some(c), None) = (chars.next(), chars.next()) else { return current };
-        let by_char = self.pair.script_of_char(key, c);
+        let by_char = self.pair.script_of_char(key, c, current);
         if by_char == current {
             return current;
         }
         self.disagreements += 1;
-        if self.disagreements <= 5 || self.disagreements.is_multiple_of(500) {
-            log(format!("layout disagreement #{}: key {code} typed {c:?}, current {current:?}, by character {by_char:?}", self.disagreements));
+        // At most one line in 5 s, and without the character: the debug log is a file now,
+        // and a steady disagreement would otherwise write down everything typed.
+        let now = now_ms();
+        if now.saturating_sub(self.disagreement_logged_ms) >= 5_000 {
+            self.disagreement_logged_ms = now;
+            log(format!("layout disagreement #{}: key {code}, current {current:?}, by character {by_char:?}", self.disagreements));
         }
         // The record is behind: have the main thread read the layout again, without waiting,
         // so the next key is placed right even if a change notification went missing.
@@ -548,7 +595,7 @@ impl Local {
             Target::Current(_) => Which::Current,
             _ => Which::Last,
         };
-        let undo = matches!(target, Target::Last { undo: true, .. });
+        let undo = matches!(target, Target::Last { undo: true, .. } | Target::Symbols(_));
         let Some(plan) = plan_convert(&target, &*self.pair) else {
             if target == Target::Selection {
                 log("convert: nothing typed to convert (the selection comes in G3)".into());
@@ -585,7 +632,7 @@ impl Local {
         if settings.retype_ms > 0 {
             std::thread::sleep(Duration::from_millis(settings.retype_ms));
         }
-        let layout = self.pair.layout(plan.switch_to);
+        let layout = self.pair.layout(plan.render_in);
         for &key in &plan.replay {
             // The character is set on the event, so the app types it even if the layout
             // switch hasn't reached it yet.

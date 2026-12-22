@@ -59,6 +59,26 @@ const MOVES: [u16; 30] = [
     122, 120, 99, 118, 96, 97, 98, 100, 101, 109, 103, 111, 105, 107, 113, 106, 64, 79, 80,
 ];
 
+const QUOTE: u16 = 39;
+const MINUS: u16 = 27;
+const EQUAL: u16 = 24;
+const PERIOD: u16 = 47;
+const COMMA: u16 = 43;
+
+const fn k(code: u16, shift: bool) -> Key {
+    Key { code, shift, caps: false }
+}
+
+/// Two keys that, typed one right after the other on the Cyrillic layout, are always symbols
+/// meant on the Latin one: `ЭЭ` is `""`, `-Ю` is `->`, `=Ю` is `=>`, `Б-` is `<-`. Fixed at
+/// the second key, without waiting for a boundary; the layout stays (Roman, 2026-12-22).
+pub const SYMBOLS: [[Key; 2]; 4] = [
+    [k(QUOTE, true), k(QUOTE, true)],
+    [k(MINUS, false), k(PERIOD, true)],
+    [k(EQUAL, false), k(PERIOD, true)],
+    [k(COMMA, true), k(MINUS, false)],
+];
+
 /// A word longer than this is a token (a hash, a URL without slashes), not something
 /// mistyped in the wrong layout.
 pub const MAX_WORD: usize = 32;
@@ -174,6 +194,9 @@ pub enum Action {
     Word(Typed),
     /// The convert key, with what it should convert.
     Convert(Target),
+    /// One of `SYMBOLS` was just typed on the Cyrillic layout: `word` holds its two keys, the
+    /// second being the event handled. The caller holds that event and calls `symbols_fixed`.
+    Symbols(Typed),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -189,6 +212,8 @@ pub enum Target {
     /// The last finished word with its boundary. `undo` when it is an auto-fix the user is
     /// taking back: revert it and remember the word as an exception.
     Last { typed: Typed, undo: bool },
+    /// A symbol pair just fixed, being taken back: type its Cyrillic reading again.
+    Symbols(Typed),
     /// Nothing typed to convert: the selection (G3.1).
     Selection,
 }
@@ -215,6 +240,10 @@ pub struct Keys {
     down: Option<Down>,
     /// The first tap of a possible double: its modifier kind and when it ended.
     tapped: Option<(u16, Instant)>,
+    /// The key typed just before, and its layout: the first half of a symbol pair.
+    prev: Option<(Key, Script)>,
+    /// The symbol pair just fixed, for the convert key's undo; `fixed_at` is its time.
+    symbols: Option<Typed>,
 }
 
 impl Keys {
@@ -229,6 +258,8 @@ impl Keys {
             fixed_at: None,
             down: None,
             tapped: None,
+            prev: None,
+            symbols: None,
         }
     }
 
@@ -247,6 +278,8 @@ impl Keys {
         self.clear_word();
         self.last = None;
         self.fixed_at = None;
+        self.prev = None;
+        self.symbols = None;
     }
 
     fn clear_word(&mut self) {
@@ -275,6 +308,7 @@ impl Keys {
     fn key_down(&mut self, code: u16, flags: u64, layout: Script, letters: &impl Letters) -> Action {
         // Any key ends the undo window, even one that changes nothing here.
         self.fixed_at = None;
+        self.symbols = None;
         if flags & (COMMAND | CONTROL | OPTION) != 0 || MOVES.contains(&code) || layout == Script::Other {
             // A shortcut (bug 1), an Option character, the caret moving, or a layout the
             // switcher doesn't work with.
@@ -287,10 +321,19 @@ impl Keys {
             return Action::None;
         }
         if code == BACKSPACE {
+            self.prev = None;
             self.backspace();
             return Action::None;
         }
         let key = Key { code, shift: flags & SHIFT != 0, caps: flags & CAPS != 0 };
+        let prev = self.prev.replace((key, layout));
+        if let Some((first, Script::Cyrillic)) = prev {
+            if layout == Script::Cyrillic && SYMBOLS.contains(&[first, key]) {
+                // Not a word any more, whatever came before it.
+                self.reset();
+                return Action::Symbols(Typed { layout, carry: None, word: vec![first, key], trailing: Vec::new() });
+            }
+        }
         if letters.is_letter(key) {
             self.letter(key, layout);
             return Action::None;
@@ -407,6 +450,11 @@ impl Keys {
 
     fn convert(&mut self, at: Instant) -> Action {
         self.tapped = None;
+        if let Some(pair) = self.symbols.take() {
+            if matches!(self.fixed_at, Some(t) if at.saturating_duration_since(t) <= UNDO) {
+                return Action::Convert(Target::Symbols(pair));
+            }
+        }
         if !self.word.is_empty() && !self.overflow {
             return Action::Convert(Target::Current(Typed {
                 layout: self.layout,
@@ -432,6 +480,13 @@ impl Keys {
                 last.carry = None;
             }
         }
+        self.fixed_at = Some(at);
+    }
+
+    /// The caller replaced the symbol pair `Action::Symbols` reported; the convert key can
+    /// take it back for a while.
+    pub fn symbols_fixed(&mut self, at: Instant, pair: Typed) {
+        self.symbols = Some(pair);
         self.fixed_at = Some(at);
     }
 
@@ -610,6 +665,59 @@ mod tests {
         let mut r = Run::new();
         r.type_in("gh", Script::Other);
         assert_eq!(r.type_in(" ", Script::Other), Action::None);
+    }
+
+    fn press(r: &mut Run, key: Key, layout: Script) -> Action {
+        r.key(key.code, if key.shift { SHIFT } else { 0 }, layout)
+    }
+
+    #[test]
+    fn a_symbol_pair_fires_at_its_second_key_on_cyrillic() {
+        for pair in SYMBOLS {
+            let mut r = Run::new();
+            r.type_in("a ", CYR);
+            assert!(!matches!(press(&mut r, pair[0], CYR), Action::Symbols(_)));
+            match press(&mut r, pair[1], CYR) {
+                Action::Symbols(t) => assert_eq!((t.word, t.layout), (pair.to_vec(), CYR)),
+                other => panic!("{pair:?}: {other:?}"),
+            }
+            // Over: the next word starts clean, and a third key pairs with nothing.
+            assert!(!matches!(press(&mut r, pair[1], CYR), Action::Symbols(_)));
+            assert_eq!(word(r.type_in(" ghbdtn ", CYR)).word, keys_of("ghbdtn"));
+        }
+    }
+
+    #[test]
+    fn a_symbol_pair_needs_cyrillic_and_nothing_between() {
+        let [first, second] = SYMBOLS[1];
+        let mut r = Run::new();
+        press(&mut r, first, LAT);
+        assert!(!matches!(press(&mut r, second, LAT), Action::Symbols(_)), "typed as meant");
+        press(&mut r, first, LAT);
+        assert!(!matches!(press(&mut r, second, CYR), Action::Symbols(_)), "the halves in two layouts");
+        press(&mut r, first, CYR);
+        r.type_in("⌫", CYR);
+        assert!(!matches!(press(&mut r, second, CYR), Action::Symbols(_)), "a backspace between");
+        press(&mut r, first, CYR);
+        r.key(code('a'), COMMAND, CYR);
+        assert!(!matches!(press(&mut r, second, CYR), Action::Symbols(_)), "a shortcut between");
+    }
+
+    #[test]
+    fn the_convert_key_takes_a_symbol_pair_back() {
+        let [first, second] = SYMBOLS[0];
+        let mut r = Run::new();
+        press(&mut r, first, CYR);
+        let Action::Symbols(t) = press(&mut r, second, CYR) else { panic!() };
+        r.keys.symbols_fixed(r.t, t.clone());
+        assert_eq!(r.double_shift(), Action::Convert(Target::Symbols(t.clone())));
+        assert_eq!(r.double_shift(), Action::Convert(Target::Selection), "only once");
+
+        press(&mut r, first, CYR);
+        press(&mut r, second, CYR);
+        r.keys.symbols_fixed(r.t, t);
+        r.type_in(" ", CYR);
+        assert_eq!(r.double_shift(), Action::Convert(Target::Selection), "a key between ends it");
     }
 
     #[test]

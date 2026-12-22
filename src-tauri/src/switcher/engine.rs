@@ -69,12 +69,15 @@ fn is_one_letter_word(s: &str, lang: Lang) -> bool {
     }
 }
 
-/// Delete this many characters before the caret, switch to `switch_to`, then type `replay`.
+/// Delete this many characters before the caret, switch to `switch_to`, then type `replay`
+/// with the characters those keys make on `render_in`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Plan {
     pub delete: usize,
     pub switch_to: Script,
     pub replay: Vec<Key>,
+    /// `switch_to`, except for a symbol pair: the layout stays, the characters are Latin.
+    pub render_in: Script,
     /// For the journal and exceptions: the word as it read, and as it will.
     pub before: String,
     pub after: String,
@@ -90,23 +93,32 @@ pub struct Context<'a> {
     pub exceptions: &'a HashSet<String>,
 }
 
-/// A word just ended at a boundary (`Action::Word`): fix it, or `None` to let it be. The
-/// boundary key is being held, so it is not deleted, only replayed last.
-pub fn plan_fix(typed: &Typed, ctx: &Context, layouts: &impl Render, speller: &impl Speller) -> Option<Plan> {
-    let allowed = match ctx.mode {
+/// Whether the app and the focused element let the switcher change text unasked.
+pub fn allowed(ctx: &Context) -> bool {
+    match ctx.mode {
         Mode::Auto => ctx.focus_is_text == Some(true),
         Mode::Trust => true,
         Mode::Manual | Mode::Off => false,
-    };
-    if !allowed {
+    }
+}
+
+/// A word just ended at a boundary (`Action::Word`): fix it, or `None` to let it be. The
+/// boundary key is being held, so it is not deleted, only replayed last.
+pub fn plan_fix(typed: &Typed, ctx: &Context, layouts: &impl Render, speller: &impl Speller) -> Option<Plan> {
+    if !allowed(ctx) {
         return None;
     }
+    plan_word(typed, ctx.exceptions, layouts, speller)
+}
+
+/// `plan_fix` without asking whether it may: what a fix would be.
+pub fn plan_word(typed: &Typed, exceptions: &HashSet<String>, layouts: &impl Render, speller: &impl Speller) -> Option<Plan> {
     let (from, to) = (typed.layout, typed.layout.other());
     let (typed_lang, other_lang) = (lang(from)?, lang(to)?);
     let typed_text = layouts.render(from, &typed.word);
     let other_text = layouts.render(to, &typed.word);
     let word = Word { typed: &typed_text, typed_lang, other: &other_text, other_lang };
-    if decide(word, ctx.exceptions, speller) != Decision::Switch {
+    if decide(word, exceptions, speller) != Decision::Switch {
         return None;
     }
     let carry = typed.carry.filter(|[letter, _]| is_one_letter_word(&layouts.render(to, &[*letter]), other_lang));
@@ -119,11 +131,27 @@ pub fn plan_fix(typed: &Typed, ctx: &Context, layouts: &impl Render, speller: &i
     Some(Plan {
         delete,
         switch_to: to,
+        render_in: to,
         replay,
         before: before_carry + &typed_text,
         after: after_carry + &other_text,
         with_carry: carry.is_some(),
     })
+}
+
+/// A symbol pair (`Action::Symbols`): its first key is on screen, the second is being held.
+/// Both are typed again with their Latin characters, and the layout stays.
+pub fn plan_symbols(pair: &Typed, layouts: &impl Render) -> Plan {
+    let latin = pair.layout.other();
+    Plan {
+        delete: pair.word.len() - 1,
+        switch_to: pair.layout,
+        render_in: latin,
+        replay: pair.word.clone(),
+        before: layouts.render(pair.layout, &pair.word),
+        after: layouts.render(latin, &pair.word),
+        with_carry: false,
+    }
 }
 
 /// The convert key. `None` when there is nothing typed to convert (the selection, G3.1) or
@@ -141,6 +169,17 @@ pub fn plan_convert(target: &Target, layouts: &impl Render) -> Option<Plan> {
             let ok = typed.carry.is_some_and(|[l, _]| is_one_letter_word(&layouts.render(typed.layout.other(), &[l]), to));
             (typed, ok)
         }
+        Target::Symbols(pair) => {
+            return Some(Plan {
+                delete: pair.word.len(),
+                switch_to: pair.layout,
+                render_in: pair.layout,
+                replay: pair.word.clone(),
+                before: layouts.render(pair.layout.other(), &pair.word),
+                after: layouts.render(pair.layout, &pair.word),
+                with_carry: false,
+            })
+        }
         Target::Selection => return None,
     };
     let (from, to) = (typed.layout, typed.layout.other());
@@ -151,6 +190,7 @@ pub fn plan_convert(target: &Target, layouts: &impl Render) -> Option<Plan> {
     Some(Plan {
         delete: keys.len(),
         switch_to: to,
+        render_in: to,
         before: layouts.render(from, &keys),
         after: layouts.render(to, &keys),
         replay: keys,
@@ -294,6 +334,19 @@ mod tests {
         let p = plan_convert(&Target::Last { typed: t, undo: true }, &Toy).unwrap();
         assert_eq!(p.before, "привет ");
         assert_eq!(p.after, format!("{} ", lat_for("привет")));
+    }
+
+    #[test]
+    fn a_symbol_pair_is_retyped_in_latin_and_the_layout_stays() {
+        let pair = Typed { layout: Script::Cyrillic, carry: None, word: lat("ab"), trailing: vec![] };
+        let p = plan_symbols(&pair, &Toy);
+        assert_eq!(p.delete, 1, "the second key is held");
+        assert_eq!((p.switch_to, p.render_in), (Script::Cyrillic, Script::Latin));
+        assert_eq!((p.before.as_str(), p.after.as_str()), ("фи", "ab"));
+        let undo = plan_convert(&Target::Symbols(pair), &Toy).unwrap();
+        assert_eq!(undo.delete, 2);
+        assert_eq!((undo.switch_to, undo.render_in), (Script::Cyrillic, Script::Cyrillic));
+        assert_eq!((undo.before.as_str(), undo.after.as_str()), ("ab", "фи"));
     }
 
     #[test]

@@ -187,6 +187,16 @@ Guardrail A1 → A2 is green. Recorded in `SPEC.md`.
 ## Layout switcher — Phase G2
 
 The checks are the G2 exit guardrails in `SPEC.md` (Epic G). Turn on **Layout Switcher** in
-the menu bar first. The run log (`tauri dev` output) prints one `focus in <bundle id>` line per
-app, which is what the Telegram probe needs, and any `layout disagreement` lines; every fix,
-convert and undo is in `~/Library/Application Support/redpen/switcher.log`.
+the menu bar first. The switcher's notes go to
+`~/Library/Application Support/redpen/switcher-debug.log` (and the `tauri dev` output): one
+`focus in <bundle id>` line per app, which is what the Telegram probe needs, any `layout
+disagreement` lines, and `held back` lines for a fix the text-field check stopped. Every fix,
+symbol pair, convert and undo is in `switcher.log` in the same folder.
+
+Symbol pairs, on the Russian layout in a text field:
+
+1. Type `ЭЭ` (Shift+' twice) → `""` appears at the second key, the layout stays Russian.
+2. Type `-Ю`, `=Ю`, `Б-` → `->`, `=>`, `<-`.
+3. Type `ЭЭ`, then press the convert key → `ЭЭ` again.
+4. Type `кто-то ` on Russian → nothing changes, and no `layout disagreement` line for the hyphen.
+5. On U.S., type `""` and `->` → nothing changes.

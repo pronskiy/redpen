@@ -315,7 +315,11 @@ mod mac {
         }
 
         /// Which layout typed `c` with this key, judged from the character an event carries.
-        pub fn script_of_char(&self, key: Key, c: char) -> Script {
+        pub fn script_of_char(&self, key: Key, c: char, likely: Script) -> Script {
+            // Some keys type the same in both ("-"): that agrees with whichever is on.
+            if self.layout(likely).and_then(|l| l.char_of(key)) == Some(c) {
+                return likely;
+            }
             if self.latin.char_of(key) == Some(c) {
                 Script::Latin
             } else if self.cyrillic.char_of(key) == Some(c) {
