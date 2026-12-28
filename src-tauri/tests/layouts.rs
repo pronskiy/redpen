@@ -7,7 +7,7 @@
 
 #[cfg(target_os = "macos")]
 fn main() {
-    use redpen_lib::switcher::keys::SYMBOLS;
+    use redpen_lib::switcher::keys::{DIGITS, SEPARATORS, SYMBOLS};
     use redpen_lib::switcher::layout::{Key, Layout, Pair, Script};
 
     let us = Layout::by_id("com.apple.keylayout.US").expect("U.S. layout is installed");
@@ -40,6 +40,9 @@ fn main() {
         // The symbol pairs, as typed on Russian and as meant (G2, 2026-12-22).
         ("symbol pairs read ЭЭ -Ю =Ю Б- on Russian", SYMBOLS.map(|p| ru.render(&p)) == ["ЭЭ", "-Ю", "=Ю", "Б-"]),
         ("symbol pairs read \"\" -> => <- on U.S.", SYMBOLS.map(|p| us.render(&p)) == ["\"\"", "->", "=>", "<-"]),
+        ("separators read Жюб on Russian", ru.render(&SEPARATORS) == "Жюб"),
+        ("separators read :., on U.S.", us.render(&SEPARATORS) == ":.,"),
+        ("digits are the same on both", [&us, &ru].iter().all(|l| l.render(&DIGITS.map(Key::plain)) == "01234567890123456789")),
     ];
 
     let mut failed = 0;

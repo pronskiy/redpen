@@ -200,6 +200,9 @@ Symbol pairs, on the Russian layout in a text field:
 3. Type `ЭЭ`, then press the convert key → `ЭЭ` again.
 4. Type `кто-то ` on Russian → nothing changes, and no `layout disagreement` line for the hyphen.
 5. On U.S., type `""` and `->` → nothing changes.
+6. On Russian type `10Ж30`, `3ю5`, `3б5` → `10:30`, `3.5`, `3,5`, each at the digit after the
+   letter; the layout stays Russian. `10Ж30Ж15` → `10:30:15`.
+7. `10Ж ` and `10ж30` → nothing changes. `10Ж3`, then the convert key → `10Ж3` again.
 
 Words that used to be dropped (0.1.7–0.1.8):
 

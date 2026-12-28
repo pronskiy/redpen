@@ -64,6 +64,7 @@ const MINUS: u16 = 27;
 const EQUAL: u16 = 24;
 const PERIOD: u16 = 47;
 const COMMA: u16 = 43;
+const SEMICOLON: u16 = 41;
 
 const fn k(code: u16, shift: bool) -> Key {
     Key { code, shift, caps: false }
@@ -78,6 +79,18 @@ pub const SYMBOLS: [[Key; 2]; 4] = [
     [k(EQUAL, false), k(PERIOD, true)],
     [k(COMMA, true), k(MINUS, false)],
 ];
+
+/// Keys that, typed between two digits on the Cyrillic layout, are the separator meant on the
+/// Latin one: `10Ж30` is `10:30`, `3ю5` is `3.5`, `3б5` is `3,5`. Fixed at the digit after,
+/// since "10Ж" alone can be a class or a flat; the layout stays (Roman, 2026-12-28).
+pub const SEPARATORS: [Key; 3] = [k(SEMICOLON, true), k(PERIOD, false), k(COMMA, false)];
+
+/// 0–9 on the top row, then on the keypad.
+pub const DIGITS: [u16; 20] = [29, 18, 19, 20, 21, 23, 22, 26, 28, 25, 82, 83, 84, 85, 86, 87, 88, 89, 91, 92];
+
+fn is_digit(key: Key) -> bool {
+    !key.shift && !key.caps && DIGITS.contains(&key.code)
+}
 
 /// A word longer than this is a token (a hash, a URL without slashes), not something
 /// mistyped in the wrong layout.
@@ -194,8 +207,8 @@ pub enum Action {
     Word(Typed),
     /// The convert key, with what it should convert.
     Convert(Target),
-    /// One of `SYMBOLS` was just typed on the Cyrillic layout: `word` holds its two keys, the
-    /// second being the event handled. The caller holds that event and calls `symbols_fixed`.
+    /// One of `SYMBOLS`, or one of `SEPARATORS` and the digit after it, was just typed on the
+    /// Cyrillic layout: `word` holds the two keys, the second being the event handled. The caller holds that event and calls `symbols_fixed`.
     Symbols(Typed),
 }
 
@@ -280,6 +293,8 @@ pub struct Keys {
     tapped: Option<(u16, Instant)>,
     /// The key typed just before, and its layout: the first half of a symbol pair.
     prev: Option<(Key, Script)>,
+    /// The key before that: the digit in front of a separator.
+    before: Option<Key>,
     /// The symbol pair just fixed, for the convert key's undo; `fixed_at` is its time.
     symbols: Option<Typed>,
 }
@@ -297,6 +312,7 @@ impl Keys {
             down: None,
             tapped: None,
             prev: None,
+            before: None,
             symbols: None,
         }
     }
@@ -317,6 +333,7 @@ impl Keys {
         self.last = None;
         self.fixed_at = None;
         self.prev = None;
+        self.before = None;
         self.symbols = None;
     }
 
@@ -363,15 +380,22 @@ impl Keys {
         }
         if code == BACKSPACE {
             self.prev = None;
+            self.before = None;
             self.backspace();
             return Action::None;
         }
         let key = Key { code, shift: flags & SHIFT != 0, caps: flags & CAPS != 0 };
-        let prev = self.prev.replace((key, layout));
+        let (before, prev) = (self.before.take(), self.prev.replace((key, layout)));
+        self.before = prev.map(|(key, _)| key);
         if let Some((first, Script::Cyrillic)) = prev {
-            if layout == Script::Cyrillic && SYMBOLS.contains(&[first, key]) {
+            let separator = SEPARATORS.contains(&first) && is_digit(key) && before.is_some_and(is_digit);
+            if layout == Script::Cyrillic && (separator || SYMBOLS.contains(&[first, key])) {
                 // Not a word any more, whatever came before it.
                 self.reset();
+                if separator {
+                    // The digit can start the next one: "10Ж30Ж15".
+                    self.prev = Some((key, layout));
+                }
                 return Action::Symbols(Typed { layout, carry: None, word: vec![first, key], trailing: Vec::new() });
             }
         }
@@ -792,6 +816,80 @@ mod tests {
         press(&mut r, first, CYR);
         r.key(code('a'), COMMAND, CYR);
         assert!(!matches!(press(&mut r, second, CYR), Action::Symbols(_)), "a shortcut between");
+    }
+
+    /// Digits and separators by what they mean on U.S. Returns the last action.
+    fn number(r: &mut Run, s: &str, layout: Script) -> Action {
+        let mut last = Action::None;
+        for c in s.chars() {
+            let key = match c {
+                ':' => SEPARATORS[0],
+                '.' => SEPARATORS[1],
+                ',' => SEPARATORS[2],
+                d => Key::plain(DIGITS[d.to_digit(10).unwrap() as usize]),
+            };
+            last = press(r, key, layout);
+        }
+        last
+    }
+
+    #[test]
+    fn a_separator_between_digits_fires_at_the_digit_after() {
+        for (typed, sep) in [("10:3", 0), ("3.5", 1), ("3,5", 2)] {
+            let mut r = Run::new();
+            let (head, tail) = typed.split_at(typed.len() - 1);
+            assert_eq!(number(&mut r, head, CYR), Action::None, "{typed}: not before the digit");
+            let digit = Key::plain(DIGITS[tail.parse::<usize>().unwrap()]);
+            match number(&mut r, tail, CYR) {
+                Action::Symbols(t) => assert_eq!((t.word, t.layout), (vec![SEPARATORS[sep], digit], CYR)),
+                other => panic!("{typed}: {other:?}"),
+            }
+            // The rest of the number is left alone, and so is the word after it.
+            assert_eq!(number(&mut r, "0", CYR), Action::None);
+            assert_eq!(word(r.type_in(" ghbdtn ", CYR)).word, keys_of("ghbdtn"));
+        }
+    }
+
+    #[test]
+    fn every_separator_in_a_number_is_fixed() {
+        // "1:2:3" and an address: the digit that fixed one separator starts the next.
+        let mut r = Run::new();
+        assert!(matches!(number(&mut r, "1:2", CYR), Action::Symbols(_)));
+        assert!(matches!(number(&mut r, ":3", CYR), Action::Symbols(_)));
+        assert!(matches!(number(&mut r, ".4", CYR), Action::Symbols(_)));
+    }
+
+    #[test]
+    fn a_separator_needs_a_digit_on_both_sides_and_cyrillic() {
+        let fired = |a: Action| matches!(a, Action::Symbols(_));
+        let mut r = Run::new();
+        assert!(!fired(number(&mut r, "10:30", LAT)), "typed as meant");
+        let mut r = Run::new();
+        assert!(!fired(number(&mut r, ":3", CYR)), "nothing before");
+        let mut r = Run::new();
+        r.type_in("a", CYR);
+        assert!(!fired(number(&mut r, ":3", CYR)), "a letter before");
+        let mut r = Run::new();
+        number(&mut r, "1:", CYR);
+        r.type_in(" ", CYR);
+        assert!(!fired(number(&mut r, "3", CYR)), "a space after: \"1Ж 3\"");
+        let mut r = Run::new();
+        number(&mut r, "1", CYR);
+        r.send(Event::MouseDown);
+        assert!(!fired(number(&mut r, ":3", CYR)), "a click between");
+        let mut r = Run::new();
+        number(&mut r, "1", CYR);
+        press(&mut r, Key { shift: false, ..SEPARATORS[0] }, CYR);
+        assert!(!fired(number(&mut r, "3", CYR)), "a lowercase ж is \";\"");
+    }
+
+    #[test]
+    fn the_convert_key_takes_a_separator_back() {
+        let mut r = Run::new();
+        let Action::Symbols(t) = number(&mut r, "10:3", CYR) else { panic!() };
+        r.keys.symbols_fixed(r.t, t.clone());
+        assert_eq!(r.double_shift(), Action::Convert(Target::Symbols(t)));
+        assert_eq!(number(&mut r, "0", CYR), Action::None, "and it stays back");
     }
 
     #[test]

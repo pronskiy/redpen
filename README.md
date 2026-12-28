@@ -61,7 +61,8 @@ gives you a button that opens the right settings pane.
 layout when you finish it: `ghbdtn ` becomes `привет `. It needs one Latin and one Cyrillic
 layout enabled, works only in text fields, and leaves shortcuts alone. On the Russian layout
 four symbol pairs are fixed as soon as you type them: `ЭЭ` → `""`, `-Ю` → `->`, `=Ю` → `=>`,
-`Б-` → `<-`. Every fix is logged to `switcher.log` next to config.json, and the switcher's own
+`Б-` → `<-`; so is a separator between two digits: `10Ж30` → `10:30`, `3ю5` → `3.5`, `3б5` →
+`3,5`. Every fix is logged to `switcher.log` next to config.json, and the switcher's own
 notes (what it held back and why) to `switcher-debug.log`; the convert key and per-app modes
 are in `config.example.jsonc`.
 
