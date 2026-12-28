@@ -200,3 +200,11 @@ Symbol pairs, on the Russian layout in a text field:
 3. Type `ЭЭ`, then press the convert key → `ЭЭ` again.
 4. Type `кто-то ` on Russian → nothing changes, and no `layout disagreement` line for the hyphen.
 5. On U.S., type `""` and `->` → nothing changes.
+
+Words that used to be dropped (0.1.7–0.1.8):
+
+1. On the Russian layout press ⌘C or ⌘V, then type `руддщ ` → `hello `.
+2. Type two letters, switch the layout by hand, type one more, delete all three, type a word in
+   the wrong layout → fixed.
+3. Type fast and mix languages for a day. After a `layout disagreement` line in the debug log the
+   words that follow are still fixed (`switcher.log` shows them).

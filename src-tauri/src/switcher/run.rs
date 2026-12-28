@@ -14,7 +14,7 @@
 //!   names any quiet state in the tray (bug 2).
 
 use super::engine::{allowed, mode_for, plan_convert, plan_symbols, plan_word, Context, Mode, Plan, Render};
-use super::keys::{Action, Event, Keys, Letters, Target, Which, BACKSPACE, CAPS, SHIFT};
+use super::keys::{Action, Event, Keys, Letters, Placer, Target, Which, BACKSPACE, CAPS, COMMAND, CONTROL, OPTION, SHIFT};
 use super::layout::{current_id, enabled_pair, select, Key, Pair, Script};
 use super::spell::MacSpeller;
 use super::{debug_log_path, exceptions_path, journal_path, parse_exceptions, Settings};
@@ -158,6 +158,8 @@ static CHORES: OnceLock<Mutex<mpsc::Sender<Chore>>> = OnceLock::new();
 
 /// The layout in use, kept by the main thread: 0 other, 1 Latin, 2 Cyrillic.
 static CURRENT: AtomicU8 = AtomicU8::new(0);
+/// When the switcher last switched the layout itself, for the debug log.
+static SWITCHED_MS: AtomicU64 = AtomicU64::new(0);
 /// The frontmost app's bundle id and its mode.
 static FRONT: Mutex<String> = Mutex::new(String::new());
 static MODE: AtomicU8 = AtomicU8::new(0);
@@ -407,8 +409,10 @@ struct Local {
     speller: MacSpeller,
     source: Ref,
     pair: Arc<Pair>,
-    disagreements: u32,
-    disagreement_logged_ms: u64,
+    placer: Placer,
+    /// Letters in the current run of disagreement, and when it was last logged.
+    off_letters: u32,
+    off_logged_ms: u64,
 }
 
 thread_local! {
@@ -452,6 +456,18 @@ fn on_event(kind: u32, event: Ref) -> bool {
     })
 }
 
+/// The one character a key event carries, if it is one.
+fn char_of(event: Ref) -> Option<char> {
+    let mut buf = [0u16; 4];
+    let mut n = 0usize;
+    unsafe { CGEventKeyboardGetUnicodeString(event, buf.len(), &mut n, buf.as_mut_ptr()) };
+    let mut chars = char::decode_utf16(buf[..n.min(buf.len())].iter().copied());
+    match (chars.next(), chars.next()) {
+        (Some(Ok(c)), None) => Some(c),
+        _ => None,
+    }
+}
+
 impl Local {
     fn new(pair: Arc<Pair>) -> Self {
         Self {
@@ -459,8 +475,9 @@ impl Local {
             speller: MacSpeller::new(),
             source: unsafe { CGEventSourceCreate(PRIVATE_STATE) },
             pair,
-            disagreements: 0,
-            disagreement_logged_ms: 0,
+            placer: Placer::default(),
+            off_letters: 0,
+            off_logged_ms: 0,
         }
     }
 
@@ -557,37 +574,40 @@ impl Local {
         }
     }
 
-    /// The layout a key was typed in. The main thread's record of the current layout can lag
-    /// a switch by a few milliseconds, so for a letter it is checked against the character
-    /// the event carries; when the two disagree the key is untracked rather than guessed.
+    /// The layout a key was typed in: `Placer` weighs the main thread's record of the current
+    /// layout against the character the event carries.
     fn layout_of(&mut self, event: Ref, code: u16, flags: u64) -> Script {
         let current = dec_script(CURRENT.load(Ordering::Relaxed));
+        if flags & (COMMAND | CONTROL | OPTION) != 0 {
+            // A shortcut types nothing, and with ⌘ the Russian layout gives Latin characters.
+            return current;
+        }
         let key = Key { code, shift: flags & SHIFT != 0, caps: flags & CAPS != 0 };
-        if !self.pair.is_letter(key) {
-            return current;
+        let by_char = if self.pair.is_letter(key) { char_of(event).and_then(|c| self.pair.script_by_char(key, c)) } else { None };
+        let was_off = self.placer.off();
+        let layout = self.placer.place(current, by_char);
+        if by_char.is_none_or(|s| s == current) {
+            if was_off && !self.placer.off() {
+                log(format!("layouts agree again after {} letters", self.off_letters));
+            }
+            return layout;
         }
-        let mut buf = [0u16; 4];
-        let mut n = 0usize;
-        unsafe { CGEventKeyboardGetUnicodeString(event, buf.len(), &mut n, buf.as_mut_ptr()) };
-        let s = String::from_utf16_lossy(&buf[..n.min(buf.len())]);
-        let mut chars = s.chars();
-        let (Some(c), None) = (chars.next(), chars.next()) else { return current };
-        let by_char = self.pair.script_of_char(key, c, current);
-        if by_char == current {
-            return current;
-        }
-        self.disagreements += 1;
-        // At most one line in 5 s, and without the character: the debug log is a file now,
-        // and a steady disagreement would otherwise write down everything typed.
+        self.off_letters = if was_off { self.off_letters + 1 } else { 1 };
+        // The first letter of a run, then at most one line in 5 s, and without the character:
+        // a line per key would write down everything typed.
         let now = now_ms();
-        if now.saturating_sub(self.disagreement_logged_ms) >= 5_000 {
-            self.disagreement_logged_ms = now;
-            log(format!("layout disagreement #{}: key {code}, current {current:?}, by character {by_char:?}", self.disagreements));
+        let run_starts = !was_off && self.placer.off();
+        if run_starts || now.saturating_sub(self.off_logged_ms) >= 5_000 {
+            self.off_logged_ms = now;
+            let since = match SWITCHED_MS.load(Ordering::Relaxed) {
+                0 => "before any switch of ours".into(),
+                at => format!("{} ms after our last switch", now.saturating_sub(at)),
+            };
+            log(format!("layout disagreement: record {current:?}, by character {by_char:?}, {since}"));
         }
-        // The record is behind: have the main thread read the layout again, without waiting,
-        // so the next key is placed right even if a change notification went missing.
+        // Or the record is behind: have the main thread read the layout again, not waiting.
         refresh_current_soon();
-        Script::Other
+        layout
     }
 
     fn convert(&mut self, target: Target, settings: &Settings) {
@@ -619,7 +639,10 @@ impl Local {
     /// Carry out a plan: switch the layout, delete, type again. `false` only when the layout
     /// could not be switched, before anything was posted.
     fn execute(&mut self, plan: &Plan, settings: &Settings) -> bool {
-        if dec_script(CURRENT.load(Ordering::Relaxed)) != plan.switch_to && !switch_layout(&self.pair, plan.switch_to) {
+        // While keys arrive in another layout than the record says, the record can't tell
+        // whether a switch is needed: ask for it anyway.
+        let there = dec_script(CURRENT.load(Ordering::Relaxed)) == plan.switch_to && !self.placer.off();
+        if !there && !switch_layout(&self.pair, plan.switch_to) {
             log(format!("could not switch to {:?}; left {:?} alone", plan.switch_to, plan.before));
             return false;
         }
@@ -689,6 +712,7 @@ fn switch_layout(pair: &Pair, to: Script) -> bool {
             }
             if select(&id) && current_id().as_deref() == Some(id.as_str()) {
                 CURRENT.store(enc_script(to), Ordering::Relaxed);
+                SWITCHED_MS.store(now_ms(), Ordering::Relaxed);
                 return true;
             }
             std::thread::sleep(Duration::from_millis(20));

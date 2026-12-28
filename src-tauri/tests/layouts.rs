@@ -18,6 +18,7 @@ fn main() {
         Layout::by_id("com.apple.keylayout.Russian").unwrap(),
     );
     let minus = Key { code: 27, shift: false, caps: false };
+    let f = Key { code: 3, shift: false, caps: false };
     let checks: Vec<(&str, bool)> = vec![
         ("U.S. reads as Latin", us.script == Script::Latin),
         ("Russian reads as Cyrillic", ru.script == Script::Cyrillic),
@@ -31,10 +32,11 @@ fn main() {
         ("capitals carry over", us.render(&ru.keys_for("Привет").unwrap()) == "Ghbdtn"),
         ("Cyrillic is off the U.S. layout", us.keys_for("привет").is_none()),
         ("Latin is off the Russian layout", ru.keys_for("hello").is_none()),
-        // "-" is "-" on both: it agrees with whichever layout is on, so "кто-то" stays one word.
-        ("- agrees with Russian", pair.script_of_char(minus, '-', Script::Cyrillic) == Script::Cyrillic),
-        ("- agrees with U.S.", pair.script_of_char(minus, '-', Script::Latin) == Script::Latin),
-        ("а on U.S. disagrees", pair.script_of_char(Key { code: 3, shift: false, caps: false }, 'а', Script::Latin) == Script::Cyrillic),
+        // "-" is "-" on both, so it says nothing about the layout; a letter does.
+        ("- could be either layout", pair.script_by_char(minus, '-').is_none()),
+        ("а is Russian", pair.script_by_char(f, 'а') == Some(Script::Cyrillic)),
+        ("f is U.S.", pair.script_by_char(f, 'f') == Some(Script::Latin)),
+        ("ƒ is neither", pair.script_by_char(f, 'ƒ') == Some(Script::Other)),
         // The symbol pairs, as typed on Russian and as meant (G2, 2026-12-22).
         ("symbol pairs read ЭЭ -Ю =Ю Б- on Russian", SYMBOLS.map(|p| ru.render(&p)) == ["ЭЭ", "-Ю", "=Ю", "Б-"]),
         ("symbol pairs read \"\" -> => <- on U.S.", SYMBOLS.map(|p| us.render(&p)) == ["\"\"", "->", "=>", "<-"]),

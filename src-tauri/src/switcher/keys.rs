@@ -225,14 +225,52 @@ struct Down {
     at: Instant,
 }
 
+/// Decides which layout a key was typed in, from two witnesses: the record of the current
+/// layout, and the character the key event carries.
+///
+/// The character wins. After a program switches the layout macOS sometimes reports the new one
+/// while keys still arrive in the old, until the window or field changes; dropping those keys
+/// made the switcher look dead (0.1.8). Trusting the character is safe even if it is the one
+/// that is wrong: the word on screen is then already what a fix would type.
+#[derive(Default)]
+pub struct Placer {
+    /// The layout keys arrive in while it differs from the record.
+    off: Option<Script>,
+}
+
+impl Placer {
+    /// `by_char`: the layout whose character this is, `Other` for neither, `None` when the
+    /// key can't tell (a space, or "-", which both layouts type the same).
+    pub fn place(&mut self, current: Script, by_char: Option<Script>) -> Script {
+        if current == Script::Other {
+            self.off = None;
+            return Script::Other;
+        }
+        match by_char {
+            Some(Script::Other) => Script::Other,
+            Some(s) => {
+                self.off = (s != current).then_some(s);
+                s
+            }
+            None => self.off.unwrap_or(current),
+        }
+    }
+
+    /// Whether the last letter came in another layout than the record says.
+    pub fn off(&self) -> bool {
+        self.off.is_some()
+    }
+}
+
 pub struct Keys {
     gesture: Gesture,
     /// The word being typed.
     word: Vec<Key>,
     layout: Script,
     carry: Option<[Key; 2]>,
-    /// The word ran past `MAX_WORD`: ignore it until the next boundary.
-    overflow: bool,
+    /// Letters on screen of a word that can't be fixed (too long, typed in two layouts, or
+    /// in an unknown one): ignore it until the next boundary, or until it is deleted.
+    skip: usize,
     /// The last finished word, kept until the next word starts, for the convert key.
     last: Option<Typed>,
     /// When the last word was auto-fixed, until any other key.
@@ -253,7 +291,7 @@ impl Keys {
             word: Vec::new(),
             layout: Script::Other,
             carry: None,
-            overflow: false,
+            skip: 0,
             last: None,
             fixed_at: None,
             down: None,
@@ -285,7 +323,7 @@ impl Keys {
     fn clear_word(&mut self) {
         self.word.clear();
         self.carry = None;
-        self.overflow = false;
+        self.skip = 0;
     }
 
     pub fn handle(&mut self, event: Event, at: Instant, letters: &impl Letters) -> Action {
@@ -312,11 +350,14 @@ impl Keys {
         if flags & (COMMAND | CONTROL | OPTION) != 0 || MOVES.contains(&code) || layout == Script::Other {
             // A shortcut (bug 1), an Option character, the caret moving, or a layout the
             // switcher doesn't work with.
+            let before = self.word.len().max(self.skip);
             self.reset();
-            if layout == Script::Other && letters.is_letter(Key { code, shift: flags & SHIFT != 0, caps: flags & CAPS != 0 }) {
-                // A letter we couldn't place: what follows is the rest of its word, never a
-                // word of its own. Skip to the next boundary.
-                self.overflow = true;
+            // A letter we couldn't place: what follows is the rest of its word, never a word
+            // of its own. Only a letter that was typed: a shortcut leaves nothing on screen,
+            // and counting it dropped the word after every ⌘V on the Russian layout (0.1.7).
+            let typed = flags & (COMMAND | CONTROL | OPTION) == 0 && !MOVES.contains(&code);
+            if typed && letters.is_letter(Key { code, shift: flags & SHIFT != 0, caps: flags & CAPS != 0 }) {
+                self.skip = before + 1;
             }
             return Action::None;
         }
@@ -343,11 +384,13 @@ impl Keys {
 
     fn letter(&mut self, key: Key, layout: Script) {
         if !self.word.is_empty() && layout != self.layout {
-            // The layout changed mid-word (Caps Lock switches it on some Macs): the keys
-            // before belong to another reading. Start over from this one.
+            // The layout changed mid-word: neither half is a word, so neither may be checked
+            // as one.
+            let before = self.word.len();
             self.clear_word();
+            self.skip = before;
         }
-        if self.word.is_empty() && !self.overflow {
+        if self.word.is_empty() && self.skip == 0 {
             self.carry = self.last.take().and_then(|last| {
                 let one_letter = last.word.len() == 1 && last.carry.is_none();
                 let one_space = last.trailing.len() == 1 && last.trailing[0] == Key::plain(SPACE);
@@ -356,19 +399,21 @@ impl Keys {
             self.layout = layout;
         }
         self.last = None;
-        if self.overflow {
+        if self.skip > 0 {
+            self.skip += 1;
             return;
         }
         self.word.push(key);
         if self.word.len() > MAX_WORD {
+            let before = self.word.len();
             self.clear_word();
-            self.overflow = true;
+            self.skip = before;
         }
     }
 
     fn boundary(&mut self, key: Key, code: u16) -> Action {
         let leaves_line = matches!(code, RETURN | KEYPAD_ENTER | TAB);
-        if self.overflow {
+        if self.skip > 0 {
             self.clear_word();
             return Action::None;
         }
@@ -393,7 +438,8 @@ impl Keys {
     }
 
     fn backspace(&mut self) {
-        if self.overflow {
+        if self.skip > 0 {
+            self.skip -= 1;
             return;
         }
         if self.word.pop().is_some() {
@@ -455,7 +501,7 @@ impl Keys {
                 return Action::Convert(Target::Symbols(pair));
             }
         }
-        if !self.word.is_empty() && !self.overflow {
+        if !self.word.is_empty() {
             return Action::Convert(Target::Current(Typed {
                 layout: self.layout,
                 carry: self.carry,
@@ -652,12 +698,57 @@ mod tests {
     }
 
     #[test]
-    fn a_layout_change_mid_word_starts_over() {
+    fn a_layout_change_mid_word_drops_the_word() {
         let mut r = Run::new();
         r.type_in("gh", LAT);
-        let t = word(r.type_in("bd ", CYR));
-        assert_eq!(t.word, keys_of("bd"));
-        assert_eq!(t.layout, CYR);
+        assert_eq!(r.type_in("bd ", CYR), Action::None, "half a word is not a word");
+        assert_eq!(word(r.type_in("ghbdtn ", CYR)).word, keys_of("ghbdtn"));
+    }
+
+    #[test]
+    fn deleting_a_dropped_word_starts_a_fresh_one() {
+        // Typed two letters, noticed, switched the layout, typed one more, deleted all three.
+        let mut r = Run::new();
+        r.type_in("gh", LAT);
+        r.type_in("b⌫⌫⌫", CYR);
+        assert_eq!(word(r.type_in("ghbdtn ", CYR)).word, keys_of("ghbdtn"));
+        // One letter left on screen: still the dropped word.
+        r.type_in("gh", LAT);
+        r.type_in("b⌫⌫", CYR);
+        assert_eq!(r.type_in("ghbdtn ", CYR), Action::None);
+    }
+
+    #[test]
+    fn a_shortcut_does_not_drop_the_next_word() {
+        // ⌘V on the Russian layout carries a Latin "v", so its layout can come in as Other.
+        for layout in [CYR, Script::Other] {
+            let mut r = Run::new();
+            r.key(code('v'), COMMAND, layout);
+            assert_eq!(word(r.type_in("ghbdtn ", CYR)).word, keys_of("ghbdtn"), "{layout:?}");
+        }
+    }
+
+    const NOTHING: Option<Script> = None;
+
+    #[test]
+    fn the_character_outweighs_the_record() {
+        // macOS says Cyrillic, the keys still come in Latin (its layout switch got stuck).
+        let mut p = Placer::default();
+        assert_eq!(p.place(CYR, Some(LAT)), LAT);
+        assert_eq!(p.place(CYR, NOTHING), LAT, "a hyphen or a space goes with the letters around it");
+        assert!(p.off());
+        assert_eq!(p.place(CYR, Some(CYR)), CYR);
+        assert_eq!(p.place(CYR, NOTHING), CYR);
+        assert!(!p.off());
+    }
+
+    #[test]
+    fn a_strange_character_or_layout_is_not_placed() {
+        let mut p = Placer::default();
+        assert_eq!(p.place(LAT, Some(Script::Other)), Script::Other);
+        assert_eq!(p.place(LAT, Some(LAT)), LAT);
+        // An input method typing Latin letters is not the U.S. layout.
+        assert_eq!(p.place(Script::Other, Some(LAT)), Script::Other);
     }
 
     #[test]

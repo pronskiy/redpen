@@ -314,18 +314,13 @@ mod mac {
             }
         }
 
-        /// Which layout typed `c` with this key, judged from the character an event carries.
-        pub fn script_of_char(&self, key: Key, c: char, likely: Script) -> Script {
-            // Some keys type the same in both ("-"): that agrees with whichever is on.
-            if self.layout(likely).and_then(|l| l.char_of(key)) == Some(c) {
-                return likely;
-            }
-            if self.latin.char_of(key) == Some(c) {
-                Script::Latin
-            } else if self.cyrillic.char_of(key) == Some(c) {
-                Script::Cyrillic
-            } else {
-                Script::Other
+        /// Which layout types `c` with this key: `Other` for neither, `None` for both ("-").
+        pub fn script_by_char(&self, key: Key, c: char) -> Option<Script> {
+            match (self.latin.char_of(key) == Some(c), self.cyrillic.char_of(key) == Some(c)) {
+                (true, true) => None,
+                (true, false) => Some(Script::Latin),
+                (false, true) => Some(Script::Cyrillic),
+                (false, false) => Some(Script::Other),
             }
         }
     }
