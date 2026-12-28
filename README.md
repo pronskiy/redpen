@@ -62,9 +62,13 @@ layout when you finish it: `ghbdtn ` becomes `привет `. It needs one Latin
 layout enabled, works only in text fields, and leaves shortcuts alone. On the Russian layout
 four symbol pairs are fixed as soon as you type them: `ЭЭ` → `""`, `-Ю` → `->`, `=Ю` → `=>`,
 `Б-` → `<-`; so is a separator between two digits: `10Ж30` → `10:30`, `3ю5` → `3.5`, `3б5` →
-`3,5`. Every fix is logged to `switcher.log` next to config.json, and the switcher's own
+`3,5`. It learns from the convert key: a fix you take back is not made again, a word you
+convert by hand is fixed for you next time; both lists are in config.json. Every fix is logged to `switcher.log` next to config.json, and the switcher's own
 notes (what it held back and why) to `switcher-debug.log`; the convert key and per-app modes
-are in `config.example.jsonc`.
+are in `config.example.jsonc`. Which of two real words you meant is settled by frequency, from
+[wordfreq](https://github.com/rspeer/wordfreq) by Robyn Speer:
+[`switcher-ties.tsv`](src-tauri/data/switcher-ties.tsv) is derived from its data and is under
+CC BY-SA 4.0.
 
 The card never takes keyboard focus, so your cursor stays exactly where it was — you can
 read the note and keep typing in the app you were already in.

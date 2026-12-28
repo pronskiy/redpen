@@ -211,3 +211,17 @@ Words that used to be dropped (0.1.7–0.1.8):
    the wrong layout → fixed.
 3. Type fast and mix languages for a day. After a `layout disagreement` line in the debug log the
    words that follow are still fixed (`switcher.log` shows them).
+
+Learning (`~/Library/Application Support/redpen/config.json`, open it alongside):
+
+1. Type `ЗК ` on Russian, press the convert key → `PR `, and `"зк"` is in `switcher_always`. Type
+   `ЗК ` on Russian again → fixed without the key.
+2. Press the convert key right after that fix → `ЗК ` stays, and `"зк"` has moved to
+   `switcher_exceptions`.
+3. Convert `кун ` (a real word) by hand → nothing in config.json yet; again → `switcher_always`.
+4. Convert a word, press the key again at once → as typed, nothing learned.
+5. The API key and the other settings are as they were, in the same order.
+6. Break config.json (a stray comma), take a fix back → the file is untouched, the word is left
+   alone until quit, and `switcher-debug.log` says why.
+
+Frequency: `ey ` and `firt ` on U.S. stay; `рун ` and `туче ` on Russian → `hey `, `next `.

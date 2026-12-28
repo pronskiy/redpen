@@ -69,13 +69,18 @@
   // you finish it, and only in text fields.
   //
   // The convert key flips the word you are typing, or the last one; pressed right after an
-  // auto-fix it takes the fix back and remembers the word in switcher-exceptions.txt, next
-  // to this file. One of "double_shift" (default), "option", "right_option",
-  // "double_option", "right_command": a tap of the key on its own, no other key between.
+  // auto-fix it takes the fix back. One of "double_shift" (default), "option",
+  // "right_option", "double_option", "right_command": a tap of the key on its own, no other
+  // key between.
   "switcher_key": "double_shift",
 
-  // Words never changed, in either layout. switcher-exceptions.txt adds to these.
+  // Words never changed, in either layout. Taking a fix back adds one.
   "switcher_exceptions": [],
+
+  // Words always fixed, written as they come out in the wrong layout: "зк" for "PR".
+  // Converting a word the switcher left alone adds one, a real word only the second time.
+  // redpen writes these two lists itself and nothing else in config.json.
+  "switcher_always": [],
 
   // Per app, by bundle id: "auto" fixes in text fields, "manual" only answers the convert
   // key, "off" does nothing, "trust" fixes without asking whether a text field has focus

@@ -4,7 +4,7 @@
 //! case is tested here; `run.rs` only switches the layout and posts the keys a plan names.
 
 use super::detect::{decide, Decision, Lang, Lists, Speller, Word};
-use super::keys::{Target, Typed};
+use super::keys::{Origin, Target, Typed};
 use super::layout::{Key, Script};
 use std::collections::HashMap;
 
@@ -113,6 +113,10 @@ pub fn plan_fix(typed: &Typed, ctx: &Context, layouts: &impl Render, speller: &i
 
 /// `plan_fix` without asking whether it may: what a fix would be.
 pub fn plan_word(typed: &Typed, lists: &Lists, layouts: &impl Render, speller: &impl Speller) -> Option<Plan> {
+    if matches!(typed.origin, Origin::Converted | Origin::Taught | Origin::Restored) {
+        // The user set this one with the convert key: it stays.
+        return None;
+    }
     let (from, to) = (typed.layout, typed.layout.other());
     let (typed_lang, other_lang) = (lang(from)?, lang(to)?);
     let typed_text = layouts.render(from, &typed.word);
@@ -250,7 +254,7 @@ mod tests {
         Key::plain(SPACE)
     }
     fn typed(word: &str, carry: Option<&str>) -> Typed {
-        Typed { layout: Script::Latin, carry: carry.map(|c| [lat(c)[0], space()]), word: lat(word), trailing: vec![space()] }
+        Typed { layout: Script::Latin, carry: carry.map(|c| [lat(c)[0], space()]), word: lat(word), trailing: vec![space()], origin: Origin::Typed }
     }
     fn ctx(mode: Mode, focus: Option<bool>, lists: &Lists) -> Context<'_> {
         Context { mode, focus_is_text: focus, lists }
@@ -283,6 +287,15 @@ mod tests {
         assert!(plan_fix(&typed(&w, None), &ctx(Mode::Trust, None, &ex), &Toy, &DICT).is_some());
         for mode in [Mode::Manual, Mode::Off] {
             assert_eq!(plan_fix(&typed(&w, None), &ctx(mode, Some(true), &ex), &Toy, &DICT), None);
+        }
+    }
+
+    #[test]
+    fn a_word_set_by_hand_is_not_fixed_back() {
+        let ex = Lists::default();
+        for origin in [Origin::Converted, Origin::Taught, Origin::Restored] {
+            let t = Typed { origin, ..typed(&lat_for("привет"), None) };
+            assert_eq!(plan_fix(&t, &ctx(Mode::Auto, Some(true), &ex), &Toy, &DICT), None, "{origin:?}");
         }
     }
 
@@ -330,7 +343,7 @@ mod tests {
 
     #[test]
     fn an_undo_takes_back_what_the_fix_did() {
-        let t = Typed { layout: Script::Cyrillic, carry: None, word: keys("привет", CYR), trailing: vec![space()] };
+        let t = Typed { layout: Script::Cyrillic, carry: None, word: keys("привет", CYR), trailing: vec![space()], origin: Origin::Fixed };
         let p = plan_convert(&Target::Last { typed: t, undo: true }, &Toy).unwrap();
         assert_eq!(p.before, "привет ");
         assert_eq!(p.after, format!("{} ", lat_for("привет")));
@@ -338,7 +351,7 @@ mod tests {
 
     #[test]
     fn a_symbol_pair_is_retyped_in_latin_and_the_layout_stays() {
-        let pair = Typed { layout: Script::Cyrillic, carry: None, word: lat("ab"), trailing: vec![] };
+        let pair = Typed { layout: Script::Cyrillic, carry: None, word: lat("ab"), trailing: vec![], origin: Origin::Typed };
         let p = plan_symbols(&pair, &Toy);
         assert_eq!(p.delete, 1, "the second key is held");
         assert_eq!((p.switch_to, p.render_in), (Script::Cyrillic, Script::Latin));

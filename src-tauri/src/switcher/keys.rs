@@ -175,6 +175,20 @@ pub enum Event {
     AppSwitched,
 }
 
+/// How a word came to read the way it does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Origin {
+    Typed,
+    /// By an auto-fix.
+    Fixed,
+    /// By the convert key while it was being typed; what that teaches waits for its end.
+    Converted,
+    /// By the convert key, lesson given.
+    Taught,
+    /// Back as typed, by the convert key.
+    Restored,
+}
+
 /// Keys a fix takes back and replays, in the order they were typed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Typed {
@@ -187,6 +201,7 @@ pub struct Typed {
     pub word: Vec<Key>,
     /// The boundary key that ended the word, and any boundaries typed since.
     pub trailing: Vec<Key>,
+    pub origin: Origin,
 }
 
 impl Typed {
@@ -199,6 +214,16 @@ impl Typed {
     }
 }
 
+impl Origin {
+    /// After the convert key: `to` for a word as typed, `Restored` for one already changed.
+    fn converted(self, to: Origin) -> Origin {
+        match self {
+            Self::Typed | Self::Restored => to,
+            Self::Fixed | Self::Converted | Self::Taught => Self::Restored,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Action {
     None,
@@ -208,7 +233,8 @@ pub enum Action {
     /// The convert key, with what it should convert.
     Convert(Target),
     /// One of `SYMBOLS`, or one of `SEPARATORS` and the digit after it, was just typed on the
-    /// Cyrillic layout: `word` holds the two keys, the second being the event handled. The caller holds that event and calls `symbols_fixed`.
+    /// Cyrillic layout: `word` holds the two keys, the second being the event handled. The caller
+    /// holds that event and calls `symbols_fixed`.
     Symbols(Typed),
 }
 
@@ -280,6 +306,7 @@ pub struct Keys {
     /// The word being typed.
     word: Vec<Key>,
     layout: Script,
+    origin: Origin,
     carry: Option<[Key; 2]>,
     /// Letters on screen of a word that can't be fixed (too long, typed in two layouts, or
     /// in an unknown one): ignore it until the next boundary, or until it is deleted.
@@ -305,6 +332,7 @@ impl Keys {
             gesture,
             word: Vec::new(),
             layout: Script::Other,
+            origin: Origin::Typed,
             carry: None,
             skip: 0,
             last: None,
@@ -396,7 +424,7 @@ impl Keys {
                     // The digit can start the next one: "10Ж30Ж15".
                     self.prev = Some((key, layout));
                 }
-                return Action::Symbols(Typed { layout, carry: None, word: vec![first, key], trailing: Vec::new() });
+                return Action::Symbols(Typed { layout, carry: None, word: vec![first, key], trailing: Vec::new(), origin: Origin::Typed });
             }
         }
         if letters.is_letter(key) {
@@ -421,6 +449,7 @@ impl Keys {
                 (one_letter && one_space && last.layout == layout).then(|| [last.word[0], last.trailing[0]])
             });
             self.layout = layout;
+            self.origin = Origin::Typed;
         }
         self.last = None;
         if self.skip > 0 {
@@ -454,10 +483,14 @@ impl Keys {
             carry: self.carry.take(),
             word: std::mem::take(&mut self.word),
             trailing: vec![key],
+            origin: self.origin,
         };
         // Return, Enter and Tab can send a message or leave the field: the word is reported
         // for a fix before they go through, but not kept for the convert key after.
-        self.last = (!leaves_line).then(|| typed.clone());
+        self.last = (!leaves_line).then(|| {
+            let origin = if typed.origin == Origin::Converted { Origin::Taught } else { typed.origin };
+            Typed { origin, ..typed.clone() }
+        });
         Action::Word(typed)
     }
 
@@ -479,6 +512,7 @@ impl Keys {
             let last = self.last.take().expect("checked above");
             self.word = last.word;
             self.layout = last.layout;
+            self.origin = last.origin;
             self.carry = last.carry;
         }
     }
@@ -531,6 +565,7 @@ impl Keys {
                 carry: self.carry,
                 word: self.word.clone(),
                 trailing: Vec::new(),
+                origin: self.origin,
             }));
         }
         if let Some(last) = &self.last {
@@ -546,6 +581,7 @@ impl Keys {
     pub fn fixed(&mut self, at: Instant, with_carry: bool) {
         if let Some(last) = &mut self.last {
             last.layout = last.layout.other();
+            last.origin = Origin::Fixed;
             if !with_carry {
                 last.carry = None;
             }
@@ -565,10 +601,14 @@ impl Keys {
     pub fn converted(&mut self, which: Which) {
         self.fixed_at = None;
         match which {
-            Which::Current => self.layout = self.layout.other(),
+            Which::Current => {
+                self.layout = self.layout.other();
+                self.origin = self.origin.converted(Origin::Converted);
+            }
             Which::Last => {
                 if let Some(last) = &mut self.last {
                     last.layout = last.layout.other();
+                    last.origin = last.origin.converted(Origin::Taught);
                 }
             }
         }
@@ -881,6 +921,34 @@ mod tests {
         number(&mut r, "1", CYR);
         press(&mut r, Key { shift: false, ..SEPARATORS[0] }, CYR);
         assert!(!fired(number(&mut r, "3", CYR)), "a lowercase ж is \";\"");
+    }
+
+    fn last_origin(r: &mut Run) -> Origin {
+        match r.double_shift() {
+            Action::Convert(Target::Last { typed, .. }) => typed.origin,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_word_remembers_how_it_came_to_read_so() {
+        let mut r = Run::new();
+        assert_eq!(word(r.type_in("gh ", LAT)).origin, Origin::Typed);
+        r.keys.fixed(r.t, false);
+        assert_eq!(last_origin(&mut r), Origin::Fixed);
+        r.keys.converted(Which::Last);
+        assert_eq!(last_origin(&mut r), Origin::Restored);
+        r.keys.converted(Which::Last);
+        assert_eq!(last_origin(&mut r), Origin::Taught);
+
+        // Converted half-way: said at the end of the word, and only once.
+        let mut r = Run::new();
+        r.type_in("gh", LAT);
+        assert!(matches!(r.double_shift(), Action::Convert(Target::Current(_))));
+        r.keys.converted(Which::Current);
+        assert_eq!(word(r.type_in("b ", CYR)).origin, Origin::Converted);
+        assert_eq!(word(r.type_in("⌫ ", CYR)).origin, Origin::Taught, "reopened and ended again");
+        assert_eq!(word(r.type_in("gh ", CYR)).origin, Origin::Typed, "the next word is new");
     }
 
     #[test]

@@ -175,6 +175,11 @@ fn known(speller: &impl Speller, s: &str, lang: Lang) -> bool {
     }
 }
 
+/// Whether a lowercase string reads as a word of its language, vowels and all.
+pub(super) fn is_typo_free(speller: &impl Speller, s: &str, lang: Lang) -> bool {
+    is_word_shaped(s, lang) && has_vowel(s, lang) && known(speller, s, lang)
+}
+
 fn is_repeated(s: &str) -> bool {
     let mut chars = s.chars().flat_map(char::to_lowercase);
     match chars.next() {
@@ -185,7 +190,7 @@ fn is_repeated(s: &str) -> bool {
 
 /// Letters of the language's own script, with a hyphen or (in English) an apostrophe allowed
 /// between letters: "кто-то", "don't".
-fn is_word_shaped(s: &str, lang: Lang) -> bool {
+pub(super) fn is_word_shaped(s: &str, lang: Lang) -> bool {
     let chars: Vec<char> = s.chars().collect();
     let letters = chars.iter().filter(|&&c| lang.owns(c)).count();
     if letters < MIN_LETTERS {

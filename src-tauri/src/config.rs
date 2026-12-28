@@ -77,11 +77,13 @@ pub struct Config {
     /// `double_option` or `right_command`.
     #[serde(default = "default_switcher_key")]
     pub switcher_key: String,
-    /// Words the switcher never changes, in either layout. Undoing a fix adds to
-    /// `switcher-exceptions.txt` next to this file instead: config.json is never written by
-    /// code (decision #62).
+    /// Words the switcher never changes, in either layout. Undoing a fix adds one (`edit`).
     #[serde(default)]
     pub switcher_exceptions: Vec<String>,
+    /// Words it always fixes, as they come out in the wrong layout ("зк" for "PR").
+    /// Converting a word it left alone adds one.
+    #[serde(default)]
+    pub switcher_always: Vec<String>,
     /// Bundle id → `auto`, `manual`, `off` or `trust`, over the built-in defaults.
     #[serde(default)]
     pub switcher_apps: BTreeMap<String, String>,
@@ -118,6 +120,7 @@ impl Default for Config {
             translate_prompt_path: String::new(),
             switcher_key: default_switcher_key(),
             switcher_exceptions: Vec::new(),
+            switcher_always: Vec::new(),
             switcher_apps: BTreeMap::new(),
             switcher_delays: SwitcherDelays::default(),
         }
@@ -162,6 +165,52 @@ impl Config {
         }
         Ok(())
     }
+}
+
+/// Change a few values of config.json from code, leaving the rest as it is: other values, their
+/// order, keys redpen doesn't know, and the file's permissions. `change` says whether it changed
+/// anything; if not, nothing is written.
+///
+/// The file holds the API key and is edited by hand, so this never guesses: a file that isn't a
+/// valid config is an error, not a fresh start, and the new text replaces the old in one rename.
+pub fn edit(path: &Path, change: impl FnOnce(&mut serde_json::Map<String, serde_json::Value>) -> bool) -> Result<bool, String> {
+    let fail = |what: &str, e: &dyn std::fmt::Display| format!("{what} {}: {e}", path.display());
+    // Through a symlink, so a config kept in a dotfiles folder stays a link.
+    let real = std::fs::canonicalize(path).map_err(|e| fail("can't open", &e))?;
+    let raw = std::fs::read_to_string(&real).map_err(|e| fail("can't read", &e))?;
+    serde_json::from_str::<Config>(&raw).map_err(|e| fail("not a valid config,", &e))?;
+    let mut v: serde_json::Value = serde_json::from_str(&raw).map_err(|e| fail("not valid JSON,", &e))?;
+    let map = v.as_object_mut().ok_or_else(|| fail("not an object,", &"expected {…}"))?;
+    if !change(map) {
+        return Ok(false);
+    }
+    let text = serde_json::to_string_pretty(&v).map_err(|e| e.to_string())? + "\n";
+
+    let tmp = real.with_file_name(format!(".config.json.{}.tmp", std::process::id()));
+    let write = || -> std::io::Result<()> {
+        use std::io::Write;
+        let _ = std::fs::remove_file(&tmp);
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut f = options.open(&tmp)?;
+        f.write_all(text.as_bytes())?;
+        f.sync_all()?;
+        std::fs::set_permissions(&tmp, std::fs::metadata(&real)?.permissions())?;
+        // Saved by an editor since it was read: theirs wins.
+        if std::fs::read_to_string(&real)? != raw {
+            return Err(std::io::Error::other("it changed meanwhile"));
+        }
+        std::fs::rename(&tmp, &real)
+    };
+    write().map(|()| true).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        fail("can't write", &e)
+    })
 }
 
 /// The config plus the prompt text it points at — resolved together so nothing downstream
@@ -475,5 +524,32 @@ mod tests {
         let (old, new) = store.reload().expect("a prompt edit is a config change");
         assert_eq!(old.system_prompt, "v1");
         assert_eq!(new.system_prompt, "v2");
+    }
+
+    #[test]
+    fn edit_never_touches_a_broken_config() {
+        let p = tmp("edit-broken").join("config.json");
+        for bad in ["{\"api_key\": \"k\",}", "[]", "{\"font_size\": \"big\"}"] {
+            std::fs::write(&p, bad).unwrap();
+            assert!(edit(&p, |c| c.insert("x".into(), 1.into()).is_none()).is_err(), "{bad}");
+            assert_eq!(std::fs::read_to_string(&p).unwrap(), bad);
+        }
+        assert!(edit(&tmp("edit-none").join("config.json"), |_| true).is_err(), "no file, no config made up");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn edit_keeps_permissions_links_and_leaves_no_litter() {
+        use std::os::unix::fs::PermissionsExt;
+        let (d, dots) = (tmp("edit-link"), tmp("edit-dots"));
+        let (link, real) = (d.join("config.json"), dots.join("redpen.json"));
+        std::fs::write(&real, "{\"api_key\": \"k\"}").unwrap();
+        std::fs::set_permissions(&real, std::fs::Permissions::from_mode(0o600)).unwrap();
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        assert_eq!(edit(&link, |c| c.insert("font_size".into(), 15.into()).is_none()), Ok(true));
+        assert!(std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
+        assert_eq!(std::fs::metadata(&real).unwrap().permissions().mode() & 0o777, 0o600);
+        assert_eq!(Config::load_from(&link).api_key, "k");
+        assert_eq!(std::fs::read_dir(&dots).unwrap().count(), 1, "no temp file left");
     }
 }

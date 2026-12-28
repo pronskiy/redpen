@@ -9,21 +9,21 @@
 //! - **main**: Text Input Sources, which abort the process on any other thread (G1.1). The
 //!   layout switch, the current-layout cache and the app-switch observer live here.
 //! - **focus**: asks Accessibility whether a text field has focus, and caches the answer.
-//! - **chores**: the journal, the exceptions file, log lines from the tap.
+//! - **chores**: the journal, words learned (into config.json), log lines from the tap.
 //! - **watchdog**: every 2 s checks the tap is alive and enabled, re-creates it if not, and
 //!   names any quiet state in the tray (bug 2).
 
 use super::detect::Lists;
-use super::engine::{allowed, mode_for, plan_convert, plan_symbols, plan_word, Context, Mode, Plan, Render};
+use super::engine::{allowed, mode_for, plan_convert, plan_symbols, plan_word, Context, Mode, Plan};
 use super::keys::{Action, Event, Keys, Letters, Placer, Target, Which, BACKSPACE, CAPS, COMMAND, CONTROL, OPTION, SHIFT};
 use super::layout::{current_id, enabled_pair, select, Key, Pair, Script};
 use super::spell::MacSpeller;
-use super::{debug_log_path, exceptions_path, journal_path, parse_exceptions, Settings};
+use super::learn::{from_convert, from_word, Lesson};
+use super::{debug_log_path, exceptions_path, journal_path, parse_exceptions, save_lessons, settle, taught, Settings};
 use std::cell::RefCell;
-use std::collections::HashSet;
 use std::ffi::c_void;
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::sync::{mpsc, Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
@@ -255,7 +255,7 @@ fn on_main<T: Send + 'static>(timeout: Duration, f: impl FnOnce() -> T + Send + 
 enum Chore {
     Log(String),
     Journal(String),
-    AddException(String),
+    Learn(Lesson),
     Reload,
 }
 
@@ -274,14 +274,16 @@ const JOURNAL_KEEP: usize = 1000;
 
 fn chores(rx: mpsc::Receiver<Chore>, dir: PathBuf) {
     let journal = journal_path(&dir);
-    let exceptions = exceptions_path(&dir);
+    let config = dir.join("config.json");
     let debug = debug_log_path(&dir);
     trim_journal(&journal);
     trim_journal(&debug);
     let mut written = 0usize;
     let mut noted = 0usize;
-    let mut seen: Option<SystemTime> = None;
-    let mut reload = true;
+    // What config.json could not take, because it is broken right now: it counts until quit.
+    let mut unsaved: Vec<Lesson> = Vec::new();
+    import_exceptions(&dir, &config, &mut unsaved);
+    rebuild_lists(&unsaved);
     loop {
         match rx.recv_timeout(Duration::from_secs(2)) {
             Ok(Chore::Log(s)) => {
@@ -303,27 +305,50 @@ fn chores(rx: mpsc::Receiver<Chore>, dir: PathBuf) {
                     trim_journal(&journal);
                 }
             }
-            Ok(Chore::AddException(word)) => {
-                if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&exceptions) {
-                    let _ = writeln!(f, "{word}");
-                }
-                reload = true;
+            Ok(Chore::Learn(lesson)) => {
+                let lesson = settle(&dir, lesson);
+                log(format!("learned: {lesson:?}"));
+                remember(&config, vec![lesson], &mut unsaved);
+                rebuild_lists(&unsaved);
             }
-            Ok(Chore::Reload) => reload = true,
+            Ok(Chore::Reload) => rebuild_lists(&unsaved),
             Err(mpsc::RecvTimeoutError::Timeout) => {}
             Err(mpsc::RecvTimeoutError::Disconnected) => return,
         }
-        let mtime = std::fs::metadata(&exceptions).and_then(|m| m.modified()).ok();
-        if reload || mtime != seen {
-            seen = mtime;
-            reload = false;
-            let mut all = std::fs::read_to_string(&exceptions).map(|t| parse_exceptions(&t)).unwrap_or_default();
-            let settings = SETTINGS.lock().unwrap().clone();
-            if let Some(s) = settings {
-                all.extend(s.exceptions.iter().cloned());
+    }
+}
+
+fn rebuild_lists(unsaved: &[Lesson]) {
+    let lists = SETTINGS.lock().unwrap().as_ref().map(|s| taught(&s.lists, unsaved)).unwrap_or_default();
+    *LISTS.lock().unwrap() = Some(Arc::new(lists));
+}
+
+/// Into config.json, and into the settings in use without waiting for its watcher. Lessons an
+/// earlier failure left behind go along.
+fn remember(config: &Path, lessons: Vec<Lesson>, unsaved: &mut Vec<Lesson>) {
+    unsaved.extend(lessons);
+    match save_lessons(config, unsaved) {
+        Ok(_) => {
+            let mut settings = SETTINGS.lock().unwrap();
+            if let Some(s) = settings.as_mut() {
+                let lists = taught(&s.lists, unsaved);
+                Arc::make_mut(s).lists = lists;
             }
-            *LISTS.lock().unwrap() = Some(Arc::new(Lists { never: all, always: HashSet::new() }));
+            unsaved.clear();
         }
+        Err(e) => log(format!("not written to config.json, kept until quit: {e}")),
+    }
+}
+
+/// Words undone in 0.1.6–0.1.8 sit in their own file: move them to config.json, once.
+fn import_exceptions(dir: &Path, config: &Path, unsaved: &mut Vec<Lesson>) {
+    let old = exceptions_path(dir);
+    let Ok(text) = std::fs::read_to_string(&old) else { return };
+    let lessons = parse_exceptions(&text).into_iter().map(|typed| Lesson::Never { typed, other: String::new() }).collect();
+    remember(config, lessons, unsaved);
+    if unsaved.is_empty() {
+        let _ = std::fs::rename(&old, old.with_extension("old.txt"));
+        log("moved switcher-exceptions.txt into config.json".into());
     }
 }
 
@@ -528,6 +553,9 @@ impl Local {
                 };
                 match self.keys.handle(Event::KeyDown { code, flags, layout }, at, &*self.pair) {
                     Action::Word(typed) => {
+                        if let Some(lesson) = from_word(&typed, &*self.pair, &lists, &self.speller) {
+                            chore(Chore::Learn(lesson));
+                        }
                         let ctx = Context { mode, focus_is_text: focus, lists: &lists };
                         let may = allowed(&ctx);
                         if !may && mode != Mode::Auto {
@@ -627,12 +655,9 @@ impl Local {
         }
         self.keys.converted(which);
         journal(if undo { "undo" } else { "convert" }, &plan);
-        if undo {
-            if let Target::Last { typed, .. } = &target {
-                // The word as it reads now that the fix is taken back: that reading stays.
-                let word = self.pair.render(plan.switch_to, &typed.word).to_lowercase();
-                chore(Chore::AddException(word));
-            }
+        let lists = LISTS.lock().unwrap().clone().unwrap_or_default();
+        if let Some(lesson) = from_convert(&target, &*self.pair, &lists, &self.speller) {
+            chore(Chore::Learn(lesson));
         }
     }
 

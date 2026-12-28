@@ -322,6 +322,7 @@ pub fn run() {
                 }
                 if old.config.switcher_key != new.config.switcher_key
                     || old.config.switcher_exceptions != new.config.switcher_exceptions
+                    || old.config.switcher_always != new.config.switcher_always
                     || old.config.switcher_apps != new.config.switcher_apps
                     || old.config.switcher_delays != new.config.switcher_delays
                 {
