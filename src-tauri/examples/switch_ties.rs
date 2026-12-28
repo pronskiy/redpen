@@ -31,6 +31,9 @@ fn main() {
     const SWITCH_FROM: f64 = 2.0;
     /// The lists stop at 1.0; a word that isn't there is taken to be just under.
     const UNLISTED: f64 = 1.0;
+    /// Never changed for being rare, whatever the numbers say: "5 шт" and "ща" are everyday
+    /// Russian that the lists undercount (Roman, 2026-12-28).
+    const AS_TYPED: [&str; 2] = ["шт", "ща"];
 
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../evals/.out/switcher");
     let us = Layout::by_id("com.apple.keylayout.US").expect("U.S. layout is installed");
@@ -64,9 +67,12 @@ fn main() {
                 let word = Word { typed, typed_lang: lang, other: &other, other_lang };
                 let ahead = others.get(other.as_str()).copied().unwrap_or(0.0) - z;
                 let kind = match by_spelling(word, true, &speller) {
-                    Decision::Switch if ahead < KEEP_BELOW => "keep",
+                    // Asked twice: about once in a million the system checker passes nonsense.
+                    Decision::Switch if ahead < KEEP_BELOW && by_spelling(word, true, &speller) == Decision::Switch => "keep",
                     Decision::Keep(Keep::TypedIsWord)
-                        if ahead >= SWITCH_FROM && by_spelling(word, false, &speller) == Decision::Switch =>
+                        if ahead >= SWITCH_FROM
+                            && !AS_TYPED.contains(&typed.as_str())
+                            && by_spelling(word, false, &speller) == Decision::Switch =>
                     {
                         "switch"
                     }

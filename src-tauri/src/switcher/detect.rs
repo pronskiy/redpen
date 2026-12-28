@@ -404,6 +404,9 @@ mod tests {
         assert_eq!(ask(en_typed("hey", "рун")), Decision::Keep(Keep::TypedIsWord));
         assert_eq!(ask(ru_typed("руку", "here")), Decision::Keep(Keep::TypedIsWord));
         assert_eq!(ask(en_typed("vs", "мы")), Decision::Keep(Keep::TypedIsWord));
+        // Everyday Russian, however rare in the lists.
+        assert_eq!(ask(ru_typed("шт", "in")), Decision::Keep(Keep::TypedIsWord));
+        assert_eq!(ask(ru_typed("ща", "of")), Decision::Keep(Keep::TypedIsWord));
     }
 
     #[test]
