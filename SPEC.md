@@ -24,8 +24,9 @@
 | 2026-12-22 | G2.8 symbol pairs and G2.9 debug log built; `-` no longer disagrees on Russian; decisions #69–#70 | Roman |
 | 2026-12-22 | Released 0.1.8: symbol pairs (G2.8), debug log (G2.9), the hyphen fix | Roman |
 | 2026-12-28 | G2.2: words dropped after a ⌘ shortcut on Russian (since 0.1.7) and while macOS's layout switch is stuck; fixed, decision #71 | Roman |
-| 2026-12-28 | G2.10: separators between digits (`10Ж30` → `10:30`), decision #72; not released | Roman |
-| 2026-12-28 | G2.11 word frequency and G2.12 learning from the convert key; decisions #73–#74; not released | Roman |
+| 2026-12-28 | G2.10: separators between digits (`10Ж30` → `10:30`), decision #72 | Roman |
+| 2026-12-28 | G2.11 word frequency and G2.12 learning from the convert key; decisions #73–#74 | Roman |
+| 2026-12-28 | Released 0.1.9: dropped words fixed (#71), G2.10–G2.12 | Roman |
 
 ### Status legend
 
@@ -33,7 +34,7 @@
 
 ### Current focus
 
-**Now on: Epic G — the G2 guardrails, by hand.** Shipped in 0.1.6 (2026-12-22), off by default, with F3.4's Copy icon. 0.1.6 goes quiet after a layout is switched by hand (Roman, same day); fixed in 0.1.7 (#68), released the same day. Then G2.8 (symbol pairs `ЭЭ` → `""`, `-Ю` → `->`, `=Ю` → `=>`, `Б-` → `<-`) and G2.9 (`switcher-debug.log`, for Roman's misses of `xnj,` → «чтоб») were built and released in 0.1.8 the same day; the journal shows `ЭЭ` and `-Ю` working. 0.1.8 still drops words now and then (Roman, 2026-12-28); two causes fixed in main (#71), with G2.10 (`10Ж30` → `10:30`), G2.11 (word frequency) and G2.12 (learning from the convert key); none released yet, Roman wants to wait. G2.1–G2.7 are built and running: after the freeze fix Roman ran it in `tauri dev` and reported "работает все четко" (2026-12-21). The guardrails below are still to be checked one by one (Mimestream `e`×30, Ghostty, never quiet, undo), and the Telegram focus probe (G2.4) needs the `focus in ru.keepcoder.Telegram` line from the run log. G1 passed all four guardrails (false switches 7 EN / 2 RU of 5,000, catches 98.9% / 99.1%, p99 0.32 ms off the main thread; Roman accepted the lists), so G2 builds on the macOS spell checker.
+**Now on: Epic G — the G2 guardrails, by hand.** Shipped in 0.1.6 (2026-12-22), off by default, with F3.4's Copy icon. 0.1.6 goes quiet after a layout is switched by hand (Roman, same day); fixed in 0.1.7 (#68), released the same day. Then G2.8 (symbol pairs `ЭЭ` → `""`, `-Ю` → `->`, `=Ю` → `=>`, `Б-` → `<-`) and G2.9 (`switcher-debug.log`, for Roman's misses of `xnj,` → «чтоб») were built and released in 0.1.8 the same day; the journal shows `ЭЭ` and `-Ю` working. 0.1.8 still drops words now and then (Roman, 2026-12-28); two causes fixed (#71) and released in 0.1.9 (2026-12-28) with G2.10 (`10Ж30` → `10:30`), G2.11 (word frequency) and G2.12 (learning from the convert key); none checked by hand yet. G2.1–G2.7 are built and running: after the freeze fix Roman ran it in `tauri dev` and reported "работает все четко" (2026-12-21). The guardrails below are still to be checked one by one (Mimestream `e`×30, Ghostty, never quiet, undo), and the Telegram focus probe (G2.4) needs the `focus in ru.keepcoder.Telegram` line from the run log. G1 passed all four guardrails (false switches 7 EN / 2 RU of 5,000, catches 98.9% / 99.1%, p99 0.32 ms off the main thread; Roman accepted the lists), so G2 builds on the macOS spell checker.
 
 **Before that: Epic D — built; its remaining guardrails need Roman (by eye, two displays, a day with the switches on).** Epic F: its dogfood week, and the F3 guardrails (select and copy from the card) checked in the app, both Roman. The MVP validation items
 below still need Roman and don't block it.
