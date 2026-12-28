@@ -7,6 +7,7 @@
 //! agree: what was typed is not a word, and the same keys in the other layout are one.
 
 use std::collections::HashSet;
+use std::sync::OnceLock;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Lang {
@@ -63,6 +64,9 @@ pub enum Keep {
     Abbreviation,
     TypedIsWord,
     OtherIsNotWord,
+    /// Spelled wrong, but people write it, and about as often as the other reading: "ey",
+    /// "rel" (`ties`).
+    InUse,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -76,15 +80,59 @@ pub enum Decision {
 /// one back with the word after it instead.
 pub const MIN_LETTERS: usize = 2;
 
-/// `exceptions` hold lowercase words, in either reading.
-pub fn decide(word: Word, exceptions: &HashSet<String>, speller: &impl Speller) -> Decision {
-    let Word { typed, typed_lang, other, other_lang } = word;
+/// What the user decided about single words, by hand or with the convert key. Lowercase.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Lists {
+    /// Never fixed, in either reading.
+    pub never: HashSet<String>,
+    /// Always fixed, as they come out in the wrong layout: "рун" for "hey".
+    pub always: HashSet<String>,
+}
+
+/// Words where frequency overrules spelling, worked out ahead by `examples/switch_ties.rs`.
+struct Ties {
+    keep: HashSet<&'static str>,
+    switch: HashSet<&'static str>,
+}
+
+fn ties() -> &'static Ties {
+    static TIES: OnceLock<Ties> = OnceLock::new();
+    TIES.get_or_init(|| {
+        let side = |kind: &str| {
+            include_str!("../../data/switcher-ties.tsv")
+                .lines()
+                .filter(|l| !l.starts_with('#'))
+                .filter_map(|l| {
+                    let mut f = l.split('\t');
+                    (f.next() == Some(kind)).then(|| f.next()).flatten()
+                })
+                .collect()
+        };
+        Ties { keep: side("keep"), switch: side("switch") }
+    })
+}
+
+/// The user's word first, then frequency where it is telling, then spelling.
+pub fn decide(word: Word, lists: &Lists, speller: &impl Speller) -> Decision {
+    let typed = word.typed.to_lowercase();
     if typed.chars().count() < MIN_LETTERS {
         return Decision::Keep(Keep::TooShort);
     }
-    if exceptions.contains(&typed.to_lowercase()) || exceptions.contains(&other.to_lowercase()) {
+    if lists.never.contains(&typed) || lists.never.contains(&word.other.to_lowercase()) {
         return Decision::Keep(Keep::Exception);
     }
+    if lists.always.contains(&typed) {
+        return Decision::Switch;
+    }
+    if ties().keep.contains(typed.as_str()) {
+        return Decision::Keep(Keep::InUse);
+    }
+    by_spelling(word, !ties().switch.contains(typed.as_str()), speller)
+}
+
+/// Spelling alone. `typed_counts` is whether a correctly spelled word is left alone.
+pub fn by_spelling(word: Word, typed_counts: bool, speller: &impl Speller) -> Decision {
+    let Word { typed, typed_lang, other, other_lang } = word;
     if is_repeated(typed) {
         return Decision::Keep(Keep::Repeated);
     }
@@ -99,7 +147,7 @@ pub fn decide(word: Word, exceptions: &HashSet<String>, speller: &impl Speller) 
     }
     // Skips a spell check when what was typed can't be a word anyway ("[jhjij"), which is
     // most wrong-layout Russian: half the time per decision on exactly the words that matter.
-    if is_word_shaped(typed, typed_lang) && speller.is_word(typed, typed_lang) {
+    if typed_counts && is_word_shaped(typed, typed_lang) && speller.is_word(typed, typed_lang) {
         return Decision::Keep(Keep::TypedIsWord);
     }
     if !known(speller, other, other_lang) {
@@ -214,7 +262,7 @@ mod tests {
     }
 
     fn run(w: Word) -> Decision {
-        decide(w, &HashSet::new(), &Fake::new())
+        decide(w, &Lists::default(), &Fake::new())
     }
 
     #[test]
@@ -309,9 +357,59 @@ mod tests {
 
     #[test]
     fn exceptions_win_in_either_reading() {
-        let ex: HashSet<String> = ["ghbdtn".to_string()].into_iter().collect();
+        let never = |w: &str| Lists { never: [w.to_string()].into(), ..Default::default() };
+        let ex = never("ghbdtn");
         assert_eq!(decide(en_typed("ghbdtn", "привет"), &ex, &Fake::new()), Decision::Keep(Keep::Exception));
-        let ex: HashSet<String> = ["привет".to_string()].into_iter().collect();
+        let ex = never("привет");
         assert_eq!(decide(en_typed("Ghbdtn", "Привет"), &ex, &Fake::new()), Decision::Keep(Keep::Exception));
+    }
+
+    #[test]
+    fn a_word_to_always_fix_needs_no_dictionary() {
+        let mut lists = Lists { always: ["зк".to_string()].into(), ..Default::default() };
+        assert_eq!(run(ru_typed("ЗК", "PR")), Decision::Keep(Keep::NoVowel));
+        assert_eq!(decide(ru_typed("ЗК", "PR"), &lists, &Fake::new()), Decision::Switch);
+        assert_ne!(decide(en_typed("PR", "ЗК"), &lists, &Fake::new()), Decision::Switch, "only as typed");
+        lists.never.insert("зк".to_string());
+        assert_eq!(decide(ru_typed("ЗК", "PR"), &lists, &Fake::new()), Decision::Keep(Keep::Exception), "never wins");
+    }
+
+    /// Everything is a word, so only frequency can decide.
+    struct Yes;
+    impl Speller for Yes {
+        fn is_word(&self, _: &str, _: Lang) -> bool {
+            true
+        }
+    }
+    /// The typed reading is no word, the other one is.
+    struct Wrong(Lang);
+    impl Speller for Wrong {
+        fn is_word(&self, _: &str, lang: Lang) -> bool {
+            lang != self.0
+        }
+    }
+
+    #[test]
+    fn a_much_commoner_word_wins_over_a_rare_one() {
+        let ask = |w| decide(w, &Lists::default(), &Yes);
+        assert_eq!(ask(ru_typed("рун", "hey")), Decision::Switch);
+        assert_eq!(ask(ru_typed("Туче", "Next")), Decision::Switch);
+        assert_eq!(ask(en_typed("bp", "из")), Decision::Switch);
+        // Close, or the other way round: as typed.
+        assert_eq!(ask(en_typed("hey", "рун")), Decision::Keep(Keep::TypedIsWord));
+        assert_eq!(ask(ru_typed("руку", "here")), Decision::Keep(Keep::TypedIsWord));
+        assert_eq!(ask(en_typed("vs", "мы")), Decision::Keep(Keep::TypedIsWord));
+    }
+
+    #[test]
+    fn a_string_people_write_is_kept_unless_the_other_is_much_commoner() {
+        // Three of the four wrong fixes in Roman's journal, 21–28 December 2026.
+        let ask = |w| decide(w, &Lists::default(), &Wrong(Lang::En));
+        for w in [en_typed("ey", "ун"), en_typed("Rel", "Куд"), en_typed("firt", "ашке")] {
+            assert_eq!(ask(w), Decision::Keep(Keep::InUse), "{w:?}");
+        }
+        for w in [en_typed("yt", "не"), en_typed("nf", "та"), en_typed("nj;t", "тоже"), en_typed("gbyufyb", "пингани")] {
+            assert_eq!(ask(w), Decision::Switch, "{w:?}");
+        }
     }
 }

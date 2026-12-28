@@ -13,6 +13,7 @@
 //! - **watchdog**: every 2 s checks the tap is alive and enabled, re-creates it if not, and
 //!   names any quiet state in the tray (bug 2).
 
+use super::detect::Lists;
 use super::engine::{allowed, mode_for, plan_convert, plan_symbols, plan_word, Context, Mode, Plan, Render};
 use super::keys::{Action, Event, Keys, Letters, Placer, Target, Which, BACKSPACE, CAPS, COMMAND, CONTROL, OPTION, SHIFT};
 use super::layout::{current_id, enabled_pair, select, Key, Pair, Script};
@@ -149,8 +150,9 @@ static ENABLED: AtomicBool = AtomicBool::new(false);
 static TAP: Mutex<Option<Tap>> = Mutex::new(None);
 static PAIR: Mutex<Option<Arc<Pair>>> = Mutex::new(None);
 static SETTINGS: Mutex<Option<Arc<Settings>>> = Mutex::new(None);
-/// Config exceptions together with switcher-exceptions.txt, rebuilt by the chores thread.
-static EXCEPTIONS: Mutex<Option<Arc<HashSet<String>>>> = Mutex::new(None);
+/// The words the user decided about: config.json and what was learned, rebuilt by the chores
+/// thread.
+static LISTS: Mutex<Option<Arc<Lists>>> = Mutex::new(None);
 static STATUS: Mutex<Status> = Mutex::new(Status::Off);
 type OnStatus = Box<dyn Fn(&Status) + Send + Sync>;
 static ON_STATUS: OnceLock<OnStatus> = OnceLock::new();
@@ -320,7 +322,7 @@ fn chores(rx: mpsc::Receiver<Chore>, dir: PathBuf) {
             if let Some(s) = settings {
                 all.extend(s.exceptions.iter().cloned());
             }
-            *EXCEPTIONS.lock().unwrap() = Some(Arc::new(all));
+            *LISTS.lock().unwrap() = Some(Arc::new(Lists { never: all, always: HashSet::new() }));
         }
     }
 }
@@ -518,7 +520,7 @@ impl Local {
                     FOCUS_ASKED_MS.store(now_ms(), Ordering::Relaxed);
                     ask_focus(Duration::ZERO);
                 }
-                let exceptions = || EXCEPTIONS.lock().unwrap().clone().unwrap_or_default();
+                let lists = LISTS.lock().unwrap().clone().unwrap_or_default();
                 let focus = match FOCUS.load(Ordering::Relaxed) {
                     1 => Some(true),
                     2 => Some(false),
@@ -526,13 +528,12 @@ impl Local {
                 };
                 match self.keys.handle(Event::KeyDown { code, flags, layout }, at, &*self.pair) {
                     Action::Word(typed) => {
-                        let exceptions = exceptions();
-                        let ctx = Context { mode, focus_is_text: focus, exceptions: &exceptions };
+                        let ctx = Context { mode, focus_is_text: focus, lists: &lists };
                         let may = allowed(&ctx);
                         if !may && mode != Mode::Auto {
                             return true;
                         }
-                        let Some(plan) = plan_word(&typed, &exceptions, &*self.pair, &self.speller) else { return true };
+                        let Some(plan) = plan_word(&typed, &lists, &*self.pair, &self.speller) else { return true };
                         if !may {
                             // The misses worth reading about: a fix the focus check held back.
                             let role = FOCUS_ROLE.try_lock().map(|r| r.clone()).unwrap_or_default();
@@ -549,8 +550,7 @@ impl Local {
                         }
                     }
                     Action::Symbols(pair) => {
-                        let exceptions = exceptions();
-                        if !allowed(&Context { mode, focus_is_text: focus, exceptions: &exceptions }) {
+                        if !allowed(&Context { mode, focus_is_text: focus, lists: &lists }) {
                             return true;
                         }
                         let plan = plan_symbols(&pair, &*self.pair);

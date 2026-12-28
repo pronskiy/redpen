@@ -25,10 +25,10 @@ fn main() {
 
 #[cfg(target_os = "macos")]
 mod probe {
-    use redpen_lib::switcher::detect::{decide, Decision, Lang, Speller, Word};
+    use redpen_lib::switcher::detect::{decide, Decision, Lang, Lists, Speller, Word};
     use redpen_lib::switcher::layout::Layout;
     use redpen_lib::switcher::spell::MacSpeller;
-    use std::collections::{BTreeMap, HashSet};
+    use std::collections::BTreeMap;
     use std::path::{Path, PathBuf};
     use std::time::{Duration, Instant};
 
@@ -95,7 +95,7 @@ mod probe {
         } else {
             (foreign, other_lang(lang), word.to_string(), lang)
         };
-        let none = HashSet::new();
+        let none = Lists::default();
         let start = Instant::now();
         let d = decide(Word { typed: &typed, typed_lang, other: &other, other_lang: other_lang_ }, &none, speller);
         let took = start.elapsed();

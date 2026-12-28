@@ -3,10 +3,10 @@
 //! Pure: the layouts are a trait and the spell checker is `detect`'s, so the plan for every
 //! case is tested here; `run.rs` only switches the layout and posts the keys a plan names.
 
-use super::detect::{decide, Decision, Lang, Speller, Word};
+use super::detect::{decide, Decision, Lang, Lists, Speller, Word};
 use super::keys::{Target, Typed};
 use super::layout::{Key, Script};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 /// What a word's keys read as in a layout.
 pub trait Render {
@@ -90,7 +90,7 @@ pub struct Context<'a> {
     pub mode: Mode,
     /// Whether the focused element is a text field; `None` when Accessibility didn't say.
     pub focus_is_text: Option<bool>,
-    pub exceptions: &'a HashSet<String>,
+    pub lists: &'a Lists,
 }
 
 /// Whether the app and the focused element let the switcher change text unasked.
@@ -108,17 +108,17 @@ pub fn plan_fix(typed: &Typed, ctx: &Context, layouts: &impl Render, speller: &i
     if !allowed(ctx) {
         return None;
     }
-    plan_word(typed, ctx.exceptions, layouts, speller)
+    plan_word(typed, ctx.lists, layouts, speller)
 }
 
 /// `plan_fix` without asking whether it may: what a fix would be.
-pub fn plan_word(typed: &Typed, exceptions: &HashSet<String>, layouts: &impl Render, speller: &impl Speller) -> Option<Plan> {
+pub fn plan_word(typed: &Typed, lists: &Lists, layouts: &impl Render, speller: &impl Speller) -> Option<Plan> {
     let (from, to) = (typed.layout, typed.layout.other());
     let (typed_lang, other_lang) = (lang(from)?, lang(to)?);
     let typed_text = layouts.render(from, &typed.word);
     let other_text = layouts.render(to, &typed.word);
     let word = Word { typed: &typed_text, typed_lang, other: &other_text, other_lang };
-    if decide(word, exceptions, speller) != Decision::Switch {
+    if decide(word, lists, speller) != Decision::Switch {
         return None;
     }
     let carry = typed.carry.filter(|[letter, _]| is_one_letter_word(&layouts.render(to, &[*letter]), other_lang));
@@ -252,8 +252,8 @@ mod tests {
     fn typed(word: &str, carry: Option<&str>) -> Typed {
         Typed { layout: Script::Latin, carry: carry.map(|c| [lat(c)[0], space()]), word: lat(word), trailing: vec![space()] }
     }
-    fn ctx<'a>(mode: Mode, focus: Option<bool>, ex: &'a HashSet<String>) -> Context<'a> {
-        Context { mode, focus_is_text: focus, exceptions: ex }
+    fn ctx(mode: Mode, focus: Option<bool>, lists: &Lists) -> Context<'_> {
+        Context { mode, focus_is_text: focus, lists }
     }
 
     // "ghbdtn" on the Toy pair reads "привет" only if the toy alphabets line up; build the
@@ -264,7 +264,7 @@ mod tests {
 
     #[test]
     fn a_word_typed_in_the_wrong_layout_is_fixed() {
-        let ex = HashSet::new();
+        let ex = Lists::default();
         let w = lat_for("привет");
         let p = plan_fix(&typed(&w, None), &ctx(Mode::Auto, Some(true), &ex), &Toy, &DICT).unwrap();
         assert_eq!(p.after, "привет");
@@ -275,7 +275,7 @@ mod tests {
 
     #[test]
     fn auto_mode_needs_a_text_field() {
-        let ex = HashSet::new();
+        let ex = Lists::default();
         let w = lat_for("привет");
         for focus in [None, Some(false)] {
             assert_eq!(plan_fix(&typed(&w, None), &ctx(Mode::Auto, focus, &ex), &Toy, &DICT), None);
@@ -288,7 +288,7 @@ mod tests {
 
     #[test]
     fn a_one_letter_word_before_goes_along() {
-        let ex = HashSet::new();
+        let ex = Lists::default();
         let p = plan_fix(&typed(&lat_for("дума"), Some(&lat_for("я"))), &ctx(Mode::Auto, Some(true), &ex), &Toy, &DICT).unwrap();
         assert_eq!(p.after, "я дума");
         assert_eq!(p.delete, 2 + 4);
@@ -297,7 +297,7 @@ mod tests {
 
     #[test]
     fn a_letter_that_is_no_word_there_stays() {
-        let ex = HashSet::new();
+        let ex = Lists::default();
         // "п" is not a one-letter Russian word.
         let p = plan_fix(&typed(&lat_for("дума"), Some(&lat_for("п"))), &ctx(Mode::Auto, Some(true), &ex), &Toy, &DICT).unwrap();
         assert_eq!(p.after, "дума");
@@ -307,9 +307,9 @@ mod tests {
 
     #[test]
     fn a_word_right_as_typed_or_in_the_exceptions_stays() {
-        let ex = HashSet::new();
+        let ex = Lists::default();
         assert_eq!(plan_fix(&typed("hello", None), &ctx(Mode::Auto, Some(true), &ex), &Toy, &DICT), None);
-        let ex: HashSet<String> = [lat_for("привет")].into_iter().collect();
+        let ex = Lists { never: [lat_for("привет")].into(), ..Default::default() };
         assert_eq!(plan_fix(&typed(&lat_for("привет"), None), &ctx(Mode::Auto, Some(true), &ex), &Toy, &DICT), None);
     }
 
