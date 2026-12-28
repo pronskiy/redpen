@@ -27,7 +27,7 @@
 | 2026-12-28 | G2.10: separators between digits (`10Ж30` → `10:30`), decision #72 | Roman |
 | 2026-12-28 | G2.11 word frequency and G2.12 learning from the convert key; decisions #73–#74 | Roman |
 | 2026-12-28 | Released 0.1.9: dropped words fixed (#71), G2.10–G2.12 | Roman |
-| 2026-12-28 | 0.1.9 works for Roman except in ChatGPT for Mac; fixed (G3.3, #75), not released | Roman |
+| 2026-12-28 | 0.1.9 works for Roman except in ChatGPT for Mac; fixed (G3.3, #75) and released as 0.1.10 | Roman |
 
 ### Status legend
 
@@ -35,7 +35,7 @@
 
 ### Current focus
 
-**Now on: Epic G — the G2 guardrails, by hand.** Shipped in 0.1.6 (2026-12-22), off by default, with F3.4's Copy icon. 0.1.6 goes quiet after a layout is switched by hand (Roman, same day); fixed in 0.1.7 (#68), released the same day. Then G2.8 (symbol pairs `ЭЭ` → `""`, `-Ю` → `->`, `=Ю` → `=>`, `Б-` → `<-`) and G2.9 (`switcher-debug.log`, for Roman's misses of `xnj,` → «чтоб») were built and released in 0.1.8 the same day; the journal shows `ЭЭ` and `-Ю` working. 0.1.8 still drops words now and then (Roman, 2026-12-28); two causes fixed (#71) and released in 0.1.9 (2026-12-28) with G2.10 (`10Ж30` → `10:30`), G2.11 (word frequency) and G2.12 (learning from the convert key). Roman: "все работает", except ChatGPT for Mac, fixed in main (#75). G2.1–G2.7 are built and running: after the freeze fix Roman ran it in `tauri dev` and reported "работает все четко" (2026-12-21). The guardrails below are still to be checked one by one (Mimestream `e`×30, Ghostty, never quiet, undo), and the Telegram focus probe (G2.4) needs the `focus in ru.keepcoder.Telegram` line from the run log. G1 passed all four guardrails (false switches 7 EN / 2 RU of 5,000, catches 98.9% / 99.1%, p99 0.32 ms off the main thread; Roman accepted the lists), so G2 builds on the macOS spell checker.
+**Now on: Epic G — the G2 guardrails, by hand.** Shipped in 0.1.6 (2026-12-22), off by default, with F3.4's Copy icon. 0.1.6 goes quiet after a layout is switched by hand (Roman, same day); fixed in 0.1.7 (#68), released the same day. Then G2.8 (symbol pairs `ЭЭ` → `""`, `-Ю` → `->`, `=Ю` → `=>`, `Б-` → `<-`) and G2.9 (`switcher-debug.log`, for Roman's misses of `xnj,` → «чтоб») were built and released in 0.1.8 the same day; the journal shows `ЭЭ` and `-Ю` working. 0.1.8 still drops words now and then (Roman, 2026-12-28); two causes fixed (#71) and released in 0.1.9 (2026-12-28) with G2.10 (`10Ж30` → `10:30`), G2.11 (word frequency) and G2.12 (learning from the convert key). Roman: "все работает", except ChatGPT for Mac, fixed in 0.1.10 (#75). G2.1–G2.7 are built and running: after the freeze fix Roman ran it in `tauri dev` and reported "работает все четко" (2026-12-21). The guardrails below are still to be checked one by one (Mimestream `e`×30, Ghostty, never quiet, undo), and the Telegram focus probe (G2.4) needs the `focus in ru.keepcoder.Telegram` line from the run log. G1 passed all four guardrails (false switches 7 EN / 2 RU of 5,000, catches 98.9% / 99.1%, p99 0.32 ms off the main thread; Roman accepted the lists), so G2 builds on the macOS spell checker.
 
 **Before that: Epic D — built; its remaining guardrails need Roman (by eye, two displays, a day with the switches on).** Epic F: its dogfood week, and the F3 guardrails (select and copy from the card) checked in the app, both Roman. The MVP validation items
 below still need Roman and don't block it.
@@ -641,7 +641,7 @@ Everything needed to turn Caramba off on day one.
 |------|-------------|--------|-------|
 | G3.1 | Convert key on a selection: copy, convert, paste, restore the pasteboard | 🔲 | |
 | G3.2 | Per-app delays and quirks from the journal | 🔲 | |
-| G3.3 | Bugs from daily use: one row each, as Roman reports them | 🔄 | **ChatGPT for Mac: nothing fixed** (0.1.9, 2026-12-28; log: `held back "ghbdtn" → "привет": focus None`). Its Chromium was never asked for its accessibility tree; fixed (#75), not released, to be confirmed by Roman |
+| G3.3 | Bugs from daily use: one row each, as Roman reports them | 🔄 | **ChatGPT for Mac: nothing fixed** (0.1.9, 2026-12-28; log: `held back "ghbdtn" → "привет": focus None`). Its Chromium was never asked for its accessibility tree; fixed in 0.1.10 (#75); with the tree switched on by hand in the running app Roman confirmed it works |
 
 - **G3.1 — Selection.** Deliverable: `capture.rs` copies the selection (same snapshot and change-count discipline), each character is mapped to the other layout through the G1.1 renderer's inverse, the result goes on the pasteboard, ⌘V is sent by raw keycode (decision #27), and the original pasteboard comes back once the paste has landed. This is redpen's first paste path; it exists only here (#58). The layout switches to the converted text's language.
 - **G3.2 — App quirks.** Deliverable: a table keyed by bundle id → {delays, Backspace variant, off}, filled from journal evidence, not guessed. Caramba needed exactly this (remote-tuned delays, a Control+Backspace variant, a space-then-delete variant).
