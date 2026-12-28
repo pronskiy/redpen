@@ -11,8 +11,8 @@
 //! * Ghostty, Telegram: nothing useful. The card stays at the mouse.
 //!
 //! Chromium and Electron build their accessibility tree only when asked, and take a second or
-//! two to do it, so `wake` sets `AXManualAccessibility` on every app as it is activated —
-//! by the time a hotkey is pressed the tree is there.
+//! two to do it, so `wake` asks for it as each app is activated — by the time a hotkey is
+//! pressed the tree is there.
 //!
 //! The geometry is pure and unit-tested; only `mac` touches AppKit or Accessibility.
 
@@ -30,6 +30,17 @@ impl Rect {
     pub fn top(&self) -> f64 {
         self.y + self.h
     }
+}
+
+/// Whether an app is built on Chromium itself: Chrome, Brave, ChatGPT since it moved off
+/// native. Told by the renderer helper inside its framework, not by a list of names, which
+/// missed ChatGPT. Electron apps keep their helpers next to the framework and don't match.
+fn is_chromium(app: &std::path::Path) -> bool {
+    let Ok(frameworks) = std::fs::read_dir(app.join("Contents/Frameworks")) else { return false };
+    frameworks.flatten().any(|f| {
+        std::fs::read_dir(f.path().join("Versions/Current/Helpers"))
+            .is_ok_and(|helpers| helpers.flatten().any(|h| h.file_name().to_string_lossy().ends_with("(Renderer).app")))
+    })
 }
 
 /// Accessibility speaks top-left, y-down coordinates. Flipping needs the **primary**
@@ -238,27 +249,17 @@ mod mac {
         frame(&focused).map(|r| to_rect(r, ph)).filter(|r| useful_field(*r, window)).map(|r| (r, Tier::Field))
     }
 
-    /// Chromium browsers ignore Electron's switch and only build their tree for
-    /// `AXEnhancedUserInterface`. That attribute is the one with a reputation (it can make
-    /// native apps animate window moves oddly), so it is set for these and nothing else.
-    const CHROMIUM: &[&str] = &[
-        "com.google.Chrome",
-        "com.google.Chrome.canary",
-        "org.chromium.Chromium",
-        "com.brave.Browser",
-        "com.microsoft.edgemac",
-        "company.thebrowser.Browser",
-        "com.vivaldi.Vivaldi",
-        "com.operasoftware.Opera",
-    ];
-
     /// Ask an app to build its accessibility tree now. `AXManualAccessibility` is Electron's
-    /// and a no-op anywhere else, so it is set on every app as it activates.
+    /// and a no-op anywhere else, so it is set on every app as it activates. Chromium ignores
+    /// it and only listens to `AXEnhancedUserInterface`. That attribute is the one with a
+    /// reputation (it can make native apps animate window moves oddly), so it is set for
+    /// Chromium and nothing else.
     pub fn wake(pid: i32) {
         let app = unsafe { AXUIElement::new_application(pid) };
         let chromium = objc2_app_kit::NSRunningApplication::runningApplicationWithProcessIdentifier(pid)
-            .and_then(|a| a.bundleIdentifier())
-            .is_some_and(|id| CHROMIUM.contains(&id.to_string().as_str()));
+            .and_then(|a| a.bundleURL())
+            .and_then(|url| url.path())
+            .is_some_and(|path| super::is_chromium(std::path::Path::new(&path.to_string())));
         unsafe {
             app.set_messaging_timeout(0.1);
             let _ = app.set_attribute_value(&CFString::from_static_str("AXManualAccessibility"), CFBoolean::new(true));
@@ -279,6 +280,25 @@ mod tests {
     const SCREEN: Rect = Rect { x: 0.0, y: 0.0, w: 1512.0, h: 920.0 };
     const CARD_W: f64 = 480.0;
     const CARD_H: f64 = 340.0;
+
+    #[test]
+    fn chromium_is_told_by_its_renderer_helper() {
+        let d = std::env::temp_dir().join(format!("redpen-chromium-{}", std::process::id()));
+        let app = |name: &str, inside: &str| {
+            let app = d.join(name);
+            std::fs::create_dir_all(app.join("Contents/Frameworks").join(inside)).unwrap();
+            app
+        };
+        let chatgpt = app("ChatGPT.app", "Codex Framework.framework/Versions/Current/Helpers/Codex (Renderer).app");
+        let brave = app("Brave.app", "Brave Framework.framework/Versions/Current/Helpers/Brave Helper (Renderer).app");
+        let slack = app("Slack.app", "Slack Helper (Renderer).app");
+        std::fs::create_dir_all(slack.join("Contents/Frameworks/Electron Framework.framework/Versions/Current/Helpers")).unwrap();
+        let native = app("Mail.app", "Sparkle.framework/Versions/Current");
+        assert!(is_chromium(&chatgpt) && is_chromium(&brave));
+        assert!(!is_chromium(&slack), "Electron has its own switch");
+        assert!(!is_chromium(&native) && !is_chromium(&d.join("none.app")));
+        let _ = std::fs::remove_dir_all(&d);
+    }
 
     #[test]
     fn flipping_uses_the_primary_height() {
